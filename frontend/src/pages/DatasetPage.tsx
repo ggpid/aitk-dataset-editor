@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
 import { CaptionEditor, Media, OpenDetailButton, useArrowKeys } from '../components'
 import AlphaMaskDialog from '../AlphaMaskDialog'
+import DenoiseDialog from '../DenoiseDialog'
 import PatternEditor from '../PatternEditor'
 import RenameItemsDialog from '../RenameItemsDialog'
 import CaptionBatchDialog from '../CaptionBatchDialog'
@@ -31,6 +32,7 @@ export default function DatasetPage() {
   const [renaming, setRenaming] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
   const [alphaMasking, setAlphaMasking] = useState(false)
+  const [denoising, setDenoising] = useState(false)
   const [patterns, setPatterns] = useState<PatternList | null>(null)
   const [patternItem, setPatternItem] = useState<Item | null>(null)
   const [renamingItems, setRenamingItems] = useState<string[] | null>(null)
@@ -242,6 +244,13 @@ export default function DatasetPage() {
         </h1>
         <div className="row">
           <button
+            onClick={() => setDenoising(true)}
+            disabled={busy || !items.length}
+            title="불투명한 부분에서 작은 조각과 얇은 선(노이즈)을 지웁니다"
+          >
+            🧹 노이즈 제거
+          </button>
+          <button
             onClick={() => setAlphaMasking(true)}
             disabled={busy || !items.length}
             title="불투명한 부분은 흰색, 투명한 부분은 검은색인 마스크 데이터셋을 만듭니다"
@@ -426,6 +435,16 @@ export default function DatasetPage() {
           patterns={patterns}
           onClose={() => setPatternItem(null)}
           onSaved={loadPatterns}
+        />
+      )}
+      {denoising && (
+        <DenoiseDialog
+          name={name}
+          hasFlips={items.some((i) => i.is_flip)}
+          onClose={() => setDenoising(false)}
+          onDone={(_, inPlace) => {
+            if (inPlace) load()
+          }}
         />
       )}
       {alphaMasking && <AlphaMaskDialog name={name} onClose={() => setAlphaMasking(false)} onCreated={() => {}} />}

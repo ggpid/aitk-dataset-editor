@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import alphamask, captions, config, merge, overlay, pattern, renaming, sam, wallmask
+from . import alphamask, captions, config, denoise, merge, overlay, pattern, renaming, sam, wallmask
 from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, clean_rename_name, compare, parse_rgb
 from .jobs import jobs
 from .thumbs import thumbnail
@@ -278,6 +278,61 @@ async def save_pattern(name: str, body: SavePatternBody):
 @app.delete("/api/datasets/{name}/patterns")
 def delete_pattern(name: str, path: str):
     return pattern.delete_pattern(store(), name, path)
+
+
+class DenoiseParams(BaseModel):
+    threshold: int = 16  # alpha above this = opaque
+    min_area: int = 64  # drop opaque regions smaller than this (px), 0 = off
+    line_px: int = 2  # drop lines / slivers up to this thick (px), 0 = off
+
+    def clamped(self) -> tuple[int, int, int]:
+        return max(0, min(254, self.threshold)), max(0, min(10_000_000, self.min_area)), max(0, min(64, self.line_px))
+
+
+class DenoisePreviewBody(DenoiseParams):
+    path: str
+
+
+@app.post("/api/datasets/{name}/denoise/preview")
+async def denoise_preview(name: str, body: DenoisePreviewBody):
+    png, info = await run_in_threadpool(denoise.preview_png, store(), name, body.path, *body.clamped())
+    return Response(png, media_type="image/png", headers={
+        "X-Removed": str(info["removed"]),
+        "X-Regions": str(info["regions"]),
+        "X-Has-Alpha": "1" if info["has_alpha"] else "0",
+        "Cache-Control": "no-store",
+    })
+
+
+class DenoiseBody(DenoiseParams):
+    new_name: str | None = None  # copy into a new dataset; None = clean the images in place
+    include_flips: bool = True
+
+
+@app.post("/api/datasets/{name}/denoise")
+def denoise_dataset(name: str, body: DenoiseBody):
+    s = store()
+    s.dataset_dir(name)
+    threshold, min_area, line_px = body.clamped()
+    if min_area <= 0 and line_px <= 0:
+        raise DatasetError("최소 면적이나 얇은 선 두께 중 하나는 0보다 커야 합니다.")
+    datasets = [name]
+    if body.new_name:
+        new = clean_rename_name(body.new_name)
+        if s.dataset_dir(new, must_exist=False).exists():
+            raise DatasetError(f"이미 존재하는 데이터셋입니다: {new}", 409)
+        datasets.append(new)
+    target = f"'{datasets[-1]}'" if body.new_name else "원본에"
+    return job_response(
+        jobs.start(
+            "denoise",
+            f"'{name}' 노이즈 제거 → {target}",
+            datasets,
+            lambda j: denoise.denoise_dataset(
+                s, name, threshold, min_area, line_px, body.new_name or None, body.include_flips, j,
+            ),
+        )
+    )
 
 
 @app.get("/api/datasets/{name}/alpha-mask/info")

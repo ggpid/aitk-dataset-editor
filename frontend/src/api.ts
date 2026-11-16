@@ -205,6 +205,13 @@ export interface CaptionPlan {
   changes: { path: string; before: string | null; after: string }[]
 }
 
+export interface DenoiseResult {
+  name: string
+  in_place: boolean
+  processed: number
+  changed: { path: string; removed: number; regions: number }[]
+}
+
 type MaskSource = { target: string; control: string } & CompareOptions
 
 export class ApiError extends Error {
@@ -384,6 +391,38 @@ export const api = {
     request<{ dataset: string; written: string[] }>('PUT', `${ds(name)}/patterns`, { path, spec }),
   deletePattern: (name: string, path: string) =>
     request<{ removed: string[] }>('DELETE', `${ds(name)}/patterns?${qs({ path })}`),
+
+  denoisePreview: async (
+    name: string,
+    body: { path: string; threshold: number; min_area: number; line_px: number },
+    signal?: AbortSignal,
+  ) => {
+    const res = await fetch(`${ds(name)}/denoise/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`
+      try {
+        msg = (await res.json()).detail ?? msg
+      } catch {
+        /* not json */
+      }
+      throw new ApiError(msg, res.status)
+    }
+    return {
+      url: URL.createObjectURL(await res.blob()),
+      removed: Number(res.headers.get('X-Removed') ?? 0),
+      regions: Number(res.headers.get('X-Regions') ?? 0),
+      hasAlpha: res.headers.get('X-Has-Alpha') === '1',
+    }
+  },
+  denoiseDataset: (
+    name: string,
+    body: { threshold: number; min_area: number; line_px: number; new_name: string | null; include_flips: boolean },
+  ): JobStart<DenoiseResult> => request('POST', `${ds(name)}/denoise`, body),
 
   alphaMaskInfo: (name: string) => request<AlphaMaskInfo>('GET', `${ds(name)}/alpha-mask/info`),
   alphaMaskPreview: async (
