@@ -7,6 +7,7 @@ import DenoiseDialog from '../DenoiseDialog'
 import PatternEditor from '../PatternEditor'
 import RenameItemsDialog from '../RenameItemsDialog'
 import CaptionBatchDialog from '../CaptionBatchDialog'
+import ColorAuditDialog from '../ColorAuditDialog'
 import DuplicateDialog from '../DuplicateDialog'
 import { CancelledError, useJobs } from '../jobs'
 import RenameDialog from '../RenameDialog'
@@ -37,6 +38,7 @@ export default function DatasetPage() {
   const [patternItem, setPatternItem] = useState<Item | null>(null)
   const [renamingItems, setRenamingItems] = useState<string[] | null>(null)
   const [captioning, setCaptioning] = useState<string[] | null>(null)
+  const [auditing, setAuditing] = useState<string[] | null>(null)
   const navigate = useNavigate()
 
   const load = useCallback(async () => {
@@ -308,6 +310,7 @@ export default function DatasetPage() {
           <>
             <span>{selected.size}개 선택</span>
             <button onClick={() => setSelected(new Set())}>선택 해제</button>
+            <button onClick={() => setAuditing([...selected])}>컬러 검사</button>
             <button onClick={() => setCaptioning([...selected])} disabled={busy}>
               일괄 캡션
             </button>
@@ -320,6 +323,13 @@ export default function DatasetPage() {
           </>
         ) : (
           <>
+            <button
+              onClick={() => setAuditing(shown.map((i) => i.path))}
+              disabled={!shown.length}
+              title="입력한 컬러코드를 벗어나는 픽셀이 있는 이미지를 찾습니다 (일부만 하려면 먼저 선택)"
+            >
+              컬러 검사
+            </button>
             <button
               onClick={() => setCaptioning(shown.map((i) => i.path))}
               disabled={!shown.length || busy}
@@ -400,6 +410,15 @@ export default function DatasetPage() {
           onClose={() => setViewing(null)}
           onCaption={updateCaption}
           onDelete={(it) => deletePaths([it.path])}
+        />
+      )}
+      {auditing && (
+        <ColorAuditDialog
+          dataset={name}
+          paths={auditing}
+          scopeLabel={selected.size ? `선택한 ${auditing.length}개` : `보이는 항목 ${auditing.length}개`}
+          onClose={() => setAuditing(null)}
+          onSelect={(paths) => setSelected(new Set(paths))}
         />
       )}
       {captioning && (

@@ -212,6 +212,19 @@ export interface DenoiseResult {
   changed: { path: string; removed: number; regions: number }[]
 }
 
+export interface ColorAuditParams {
+  colors: string[]
+  tolerance: number
+  ignore_transparent: boolean
+  alpha_threshold: number
+}
+
+export interface ColorAuditResult {
+  checked: number
+  skipped: number
+  flagged: { path: string; out_px: number; checked_px: number; ratio: number; top: { color: string; count: number }[] }[]
+}
+
 type MaskSource = { target: string; control: string } & CompareOptions
 
 export class ApiError extends Error {
@@ -423,6 +436,27 @@ export const api = {
     name: string,
     body: { threshold: number; min_area: number; line_px: number; new_name: string | null; include_flips: boolean },
   ): JobStart<DenoiseResult> => request('POST', `${ds(name)}/denoise`, body),
+
+  colorAudit: (name: string, body: ColorAuditParams & { paths: string[]; max_ratio: number }): JobStart<ColorAuditResult> =>
+    request('POST', `${ds(name)}/color-audit`, body),
+  colorAuditPreview: async (name: string, body: ColorAuditParams & { path: string }, signal?: AbortSignal) => {
+    const res = await fetch(`${ds(name)}/color-audit/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (!res.ok) {
+      let msg = `${res.status} ${res.statusText}`
+      try {
+        msg = (await res.json()).detail ?? msg
+      } catch {
+        /* not json */
+      }
+      throw new ApiError(msg, res.status)
+    }
+    return URL.createObjectURL(await res.blob())
+  },
 
   alphaMaskInfo: (name: string) => request<AlphaMaskInfo>('GET', `${ds(name)}/alpha-mask/info`),
   alphaMaskPreview: async (

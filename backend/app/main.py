@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import alphamask, captions, config, denoise, merge, overlay, pattern, renaming, sam, wallmask
+from . import alphamask, captions, coloraudit, config, denoise, merge, overlay, pattern, renaming, sam, wallmask
 from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, clean_rename_name, compare, parse_rgb
 from .jobs import jobs
 from .thumbs import thumbnail
@@ -278,6 +278,52 @@ async def save_pattern(name: str, body: SavePatternBody):
 @app.delete("/api/datasets/{name}/patterns")
 def delete_pattern(name: str, path: str):
     return pattern.delete_pattern(store(), name, path)
+
+
+class ColorAuditParams(BaseModel):
+    colors: list[str]  # allowed "#rrggbb"
+    tolerance: float = 10  # RGB distance still counted as the allowed colour
+    ignore_transparent: bool = True
+    alpha_threshold: int = 16  # with ignore_transparent: alpha <= this is not checked
+
+    def args(self) -> tuple:
+        alpha = max(0, min(254, self.alpha_threshold)) if self.ignore_transparent else None
+        return self.colors, max(0.0, min(442.0, self.tolerance)), alpha
+
+
+class ColorAuditBody(ColorAuditParams):
+    paths: list[str]
+    max_ratio: float = 0.0  # flag images whose off-palette share (%) is above this
+
+
+@app.post("/api/datasets/{name}/color-audit")
+def color_audit(name: str, body: ColorAuditBody):
+    s = store()
+    s.dataset_dir(name)
+    colors, tolerance, alpha = body.args()
+    coloraudit.parse_palette(colors)  # validate before starting the job
+    return job_response(
+        jobs.start(
+            "color_audit",
+            f"'{name}' 컬러 검사 ({len(body.paths)}개)",
+            [],  # read-only: does not lock the dataset
+            lambda j: coloraudit.audit(s, name, body.paths, colors, tolerance, alpha, max(0.0, body.max_ratio), j),
+        )
+    )
+
+
+class ColorAuditPreviewBody(ColorAuditParams):
+    path: str
+
+
+@app.post("/api/datasets/{name}/color-audit/preview")
+async def color_audit_preview(name: str, body: ColorAuditPreviewBody):
+    png, info = await run_in_threadpool(coloraudit.preview_png, store(), name, body.path, *body.args())
+    return Response(png, media_type="image/png", headers={
+        "X-Out-Px": str(info["out_px"]),
+        "X-Ratio": str(info["ratio"]),
+        "Cache-Control": "no-store",
+    })
 
 
 class DenoiseParams(BaseModel):
