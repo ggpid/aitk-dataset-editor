@@ -191,14 +191,14 @@ def test_duplicate_dataset(env):
 
     assert client.get("/api/datasets/src/duplicate-name").json()["name"] == "src_copy"
     r = wait(client, client.post("/api/datasets/src/duplicate", json={"name": "src_copy"}))
-    assert r == {"name": "src_copy", "count": 2, "skipped_flips": 0, "filled": 0}
+    assert r == {"name": "src_copy", "count": 2, "skipped_flips": 0, "filled": 0, "resized": 0}
     c = aitk / "datasets" / "src_copy"
     assert sorted(p.name for p in c.iterdir()) == ["_controls", "a.png", "a.txt", "a_flip.png", "a_flip.txt"]
     assert (c / "a.txt").read_text() == "cap a"
     assert client.get("/api/datasets/src/duplicate-name").json()["name"] == "src_copy2"
 
     r = wait(client, client.post("/api/datasets/src/duplicate", json={"name": "no flips", "include_flips": False}))
-    assert r == {"name": "no_flips", "count": 1, "skipped_flips": 1, "filled": 0}
+    assert r == {"name": "no_flips", "count": 1, "skipped_flips": 1, "filled": 0, "resized": 0}
     assert sorted(p.name for p in (aitk / "datasets" / "no_flips").iterdir()) == ["_controls", "a.png", "a.txt"]
 
     assert client.post("/api/datasets/src/duplicate", json={"name": "src_copy"}).status_code == 409
@@ -427,3 +427,49 @@ def test_duplicate_fill_transparency(env):
         assert m.mode == "RGBA"  # source untouched
 
     assert client.post("/api/datasets/tp/duplicate", json={"name": "tp_x", "fill_color": "blue"}).status_code == 400
+
+
+def test_duplicate_resize(env):
+    client, aitk = env
+    d = aitk / "datasets" / "big"
+    d.mkdir(parents=True)
+    Image.new("RGB", (2000, 1000), (10, 20, 30)).save(d / "wide.jpg", quality=90)
+    Image.new("RGBA", (400, 800), (0, 0, 0, 0)).save(d / "tall.png")
+    Image.new("RGB", (300, 200)).save(d / "small.png")
+    m = Image.new("L", (100, 100), 0)
+    m.paste(255, (0, 0, 50, 100))
+    m.save(d / "mask.png")
+    (d / "wide.txt").write_text("cap")
+    (d / "clip.mp4").write_bytes(b"not really a video")
+    size = lambda ds, n: Image.open(aitk / "datasets" / ds / n).size  # noqa: E731
+
+    r = wait(client, client.post("/api/datasets/big/duplicate", json={"name": "big_1024", "resize": {"mode": "long_side", "long_side": 1024}}))
+    assert r["resized"] == 1  # only wide.jpg is bigger than 1024; no upscaling
+    assert size("big_1024", "wide.jpg") == (1024, 512) and size("big_1024", "tall.png") == (400, 800)
+    assert size("big_1024", "small.png") == (300, 200)
+    out = aitk / "datasets" / "big_1024"
+    assert (out / "wide.txt").read_text() == "cap" and (out / "clip.mp4").read_bytes() == b"not really a video"
+    assert Image.open(out / "wide.jpg").format == "JPEG"
+
+    r = wait(client, client.post("/api/datasets/big/duplicate", json={"name": "big_half", "resize": {"mode": "scale", "scale": 50}}))
+    assert r["resized"] == 4 and size("big_half", "tall.png") == (200, 400) and size("big_half", "small.png") == (150, 100)
+    with Image.open(aitk / "datasets" / "big_half" / "tall.png") as t:
+        assert t.mode == "RGBA"  # transparency kept
+
+    # upscaling allowed + exact size + nearest keeps a mask binary
+    r = wait(client, client.post("/api/datasets/big/duplicate", json={
+        "name": "big_exact", "resize": {"mode": "exact", "width": 64, "height": 32, "resample": "nearest"}}))
+    assert size("big_exact", "mask.png") == (64, 32) and size("big_exact", "small.png") == (64, 32)
+    assert set(Image.open(aitk / "datasets" / "big_exact" / "mask.png").getdata()) == {0, 255}
+    r = wait(client, client.post("/api/datasets/big/duplicate", json={
+        "name": "big_up", "resize": {"mode": "long_side", "long_side": 600, "no_upscale": False}}))
+    assert size("big_up", "small.png") == (600, 400)
+
+    # fill + resize together
+    r = wait(client, client.post("/api/datasets/big/duplicate", json={
+        "name": "big_fill", "fill_color": "#ffffff", "resize": {"mode": "scale", "scale": 25}}))
+    with Image.open(aitk / "datasets" / "big_fill" / "tall.png") as t:
+        assert t.size == (100, 200) and t.mode == "RGB" and t.getpixel((5, 5)) == (255, 255, 255)
+
+    bad = client.post("/api/datasets/big/duplicate", json={"name": "big_bad", "resize": {"mode": "long_side", "long_side": 0}})
+    assert bad.status_code == 400 and not (aitk / "datasets" / "big_bad").exists()

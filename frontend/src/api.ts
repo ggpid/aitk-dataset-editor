@@ -262,6 +262,16 @@ const ds = (name: string) => `/api/datasets/${encodeURIComponent(name)}`
 const qs = (params: Record<string, string | number | boolean>) =>
   new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)])).toString()
 
+export type ResizeOptions = {
+  mode: 'long_side' | 'scale' | 'exact'
+  long_side: number
+  scale: number
+  width: number
+  height: number
+  no_upscale: boolean
+  resample: 'lanczos' | 'nearest'
+}
+
 export const api = {
   getSettings: () => request<Settings>('GET', '/api/settings'),
   saveSettings: (s: { aitk_path: string; datasets_override: string }) =>
@@ -277,11 +287,13 @@ export const api = {
     newName: string,
     includeFlips: boolean,
     fillColor: string | null = null, // "#rrggbb": fill transparent areas (opaque copy)
-  ): JobStart<{ name: string; count: number; skipped_flips: number; filled: number }> =>
+    resize: ResizeOptions | null = null, // resize still images while copying
+  ): JobStart<{ name: string; count: number; skipped_flips: number; filled: number; resized: number }> =>
     request('POST', `${ds(name)}/duplicate`, {
       name: newName,
       include_flips: includeFlips,
       fill_color: fillColor,
+      resize,
     }),
   mergeDatasets: <D extends boolean>(body: {
     sources: string[]

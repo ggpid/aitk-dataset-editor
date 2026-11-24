@@ -227,9 +227,11 @@ class DatasetStore:
         include_flips: bool = True,
         progress: Progress = NO_PROGRESS,
         fill_color: str | None = None,
+        resize: "ResizeSpec | None" = None,
     ) -> dict:
         """Copy a dataset folder. Hidden entries and ai-toolkit cache folders (*_cache) are skipped.
-        With ``fill_color`` ("#rrggbb"), transparent areas of still images are filled with it."""
+        With ``fill_color`` ("#rrggbb"), transparent areas of still images are filled with it;
+        with ``resize`` still images are resized."""
         src = self.dataset_dir(name)
         fill = parse_rgb(fill_color) if fill_color else None
         cleaned = clean_rename_name(new_name)
@@ -262,19 +264,25 @@ class DatasetStore:
             tmp.mkdir()
             for rel in folders:
                 (tmp / rel).mkdir(parents=True, exist_ok=True)
-            filled = 0
+            filled = resized = 0
             for rel in files:
                 progress.step(rel.as_posix())
-                if fill and rel.suffix.lower() in FLATTEN_EXTS and flatten_image(src / rel, tmp / rel, fill):
-                    filled += 1
-                    continue
+                ext = rel.suffix.lower()
+                f = fill if ext in FLATTEN_EXTS else None
+                r = resize if ext in RESIZE_EXTS else None
+                if f is not None or r is not None:
+                    did_fill, did_resize = process_image(src / rel, tmp / rel, f, r)
+                    filled += did_fill
+                    resized += did_resize
+                    if did_fill or did_resize:
+                        continue
                 shutil.copy2(src / rel, tmp / rel)
             tmp.rename(dst)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         count = sum(1 for _ in self._iter_media(dst))
-        return {"name": cleaned, "count": count, "skipped_flips": skipped_flips, "filled": filled}
+        return {"name": cleaned, "count": count, "skipped_flips": skipped_flips, "filled": filled, "resized": resized}
 
     # ---- items --------------------------------------------------------
     def _iter_media(self, folder: Path):
@@ -453,31 +461,92 @@ def parse_rgb(value: str) -> tuple[int, int, int]:
     return int(v[1:3], 16), int(v[3:5], 16), int(v[5:7], 16)
 
 
-def flatten_image(src: Path, dst: Path, color: tuple[int, int, int]) -> bool:
-    """Write ``src`` to ``dst`` with transparent areas filled with ``color`` (semi-transparent
-    pixels blended), as an opaque image in the same format. Returns False when the image
-    has no transparency; then nothing is written and the caller copies it as-is."""
+# Still images that duplicate can resize (GIFs may be animated and are copied as-is).
+RESIZE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+
+
+@dataclass
+class ResizeSpec:
+    """How duplicate resizes images: long side = N px, a percentage, or an exact W×H."""
+
+    mode: str = "long_side"  # "long_side" | "scale" | "exact"
+    long_side: int = 1024
+    scale: float = 50.0  # percent
+    width: int = 1024
+    height: int = 1024
+    no_upscale: bool = True  # long_side / scale: never enlarge
+    resample: str = "lanczos"  # "lanczos" (photos) | "nearest" (masks, pattern guides)
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("long_side", "scale", "exact"):
+            raise DatasetError(f"알 수 없는 크기 변경 방식: {self.mode}")
+        if self.resample not in ("lanczos", "nearest"):
+            raise DatasetError(f"알 수 없는 리샘플링: {self.resample}")
+        if not (1 <= self.long_side <= 16384 and 0 < self.scale <= 1000 and 1 <= self.width <= 16384 and 1 <= self.height <= 16384):
+            raise DatasetError("크기 값이 범위를 벗어났습니다.")
+
+    def target(self, w: int, h: int) -> tuple[int, int]:
+        if self.mode == "exact":
+            return self.width, self.height
+        f = self.long_side / max(w, h) if self.mode == "long_side" else self.scale / 100
+        if self.no_upscale:
+            f = min(f, 1.0)
+        return max(1, round(w * f)), max(1, round(h * f))
+
+
+def process_image(
+    src: Path, dst: Path, fill: tuple[int, int, int] | None = None, resize: ResizeSpec | None = None
+) -> tuple[bool, bool]:
+    """Write ``src`` to ``dst`` with transparent areas filled with ``fill`` (semi-transparent
+    pixels blended) and/or resized, in the same format with ICC/EXIF kept. Returns
+    (filled, resized); when neither applies nothing is written and the caller copies as-is."""
     with Image.open(src) as im:
-        has_alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in im.info
-        if not has_alpha:
-            return False
         fmt, info = im.format, im.info
-        rgba = im.convert("RGBA")
-        if rgba.getchannel("A").getextrema()[0] == 255:
-            return False  # alpha channel present but fully opaque
-        out = Image.new("RGB", rgba.size, color)
-        out.paste(rgba, mask=rgba.getchannel("A"))
+        img = im
+        filled = resized = False
+        if fill is not None:
+            has_alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in info
+            if has_alpha:
+                rgba = im.convert("RGBA")
+                if rgba.getchannel("A").getextrema()[0] < 255:
+                    out = Image.new("RGB", rgba.size, fill)
+                    out.paste(rgba, mask=rgba.getchannel("A"))
+                    img, filled = out, True
+        exif = info.get("exif")
+        if resize is not None:
+            upright = ImageOps.exif_transpose(img)  # resize what viewers show
+            if upright is not img:
+                exif = upright.getexif().tobytes() or None  # orientation tag reset
+            size = resize.target(*upright.size)
+            if size != upright.size:
+                nearest = resize.resample == "nearest"
+                if upright.mode == "P" and not nearest:
+                    upright = upright.convert("RGBA" if "transparency" in upright.info else "RGB")
+                method = Image.Resampling.NEAREST if nearest else Image.Resampling.LANCZOS
+                img, resized = upright.resize(size, method), True
+            elif upright is not img:
+                img = upright
+        if not filled and not resized:
+            return False, False
+        if fmt == "JPEG" and img.mode not in ("RGB", "L", "CMYK"):
+            img = img.convert("RGB")
         kwargs: dict = {}
         if info.get("icc_profile"):
             kwargs["icc_profile"] = info["icc_profile"]
-        if info.get("exif"):
-            kwargs["exif"] = info["exif"]
-        if fmt == "WEBP":
-            kwargs["quality"] = 95
+        if exif:
+            kwargs["exif"] = exif
+        if info.get("dpi"):
+            kwargs["dpi"] = info["dpi"]
+        if fmt == "JPEG":
+            kwargs.update(quality=95, subsampling=0)
+        elif fmt == "WEBP":
+            kwargs.update({"lossless": True} if info.get("lossless") else {"quality": 95})
+        if "transparency" in info and img.mode in ("P", "L", "RGB") and not filled:
+            kwargs["transparency"] = info["transparency"]
         tmp = dst.with_name(dst.name + ".tmp")
-        out.save(tmp, format=fmt, **kwargs)
+        img.save(tmp, format=fmt, **kwargs)
         tmp.replace(dst)
-    return True
+    return filled, resized
 
 
 def flip_image(src: Path, dst: Path) -> None:

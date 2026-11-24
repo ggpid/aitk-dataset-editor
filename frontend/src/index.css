@@ -1553,6 +1553,19 @@ main > .spinner {
   border-color: var(--accent);
   color: #fff;
 }
+.resize-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 22px;
+}
+.resize-opts .row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.resize-opts input[type='number'] {
+  width: 80px;
+}
 .fill-row input[type='color'] {
   width: 36px;
   height: 28px;

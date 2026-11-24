@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from . import alphamask, captions, coloraudit, config, denoise, merge, overlay, pattern, renaming, sam, wallmask
-from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, clean_rename_name, compare, parse_rgb
+from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, ResizeSpec, clean_rename_name, compare, parse_rgb
 from .jobs import jobs
 from .thumbs import thumbnail
 
@@ -107,10 +107,21 @@ def rename_dataset(name: str, body: NameBody):
     return {"name": store().rename_dataset(name, body.name)}
 
 
+class ResizeBody(BaseModel):
+    mode: Literal["long_side", "scale", "exact"] = "long_side"
+    long_side: int = 1024
+    scale: float = 50.0
+    width: int = 1024
+    height: int = 1024
+    no_upscale: bool = True
+    resample: Literal["lanczos", "nearest"] = "lanczos"
+
+
 class DuplicateBody(BaseModel):
     name: str
     include_flips: bool = True
     fill_color: str | None = None  # "#rrggbb": make transparent areas opaque with this colour
+    resize: ResizeBody | None = None  # resize still images while copying
 
 
 class MergeBody(BaseModel):
@@ -161,12 +172,13 @@ def duplicate_dataset(name: str, body: DuplicateBody):
         raise DatasetError(f"이미 존재하는 데이터셋입니다: {new}", 409)
     if body.fill_color:
         parse_rgb(body.fill_color)
+    resize = ResizeSpec(**body.resize.model_dump()) if body.resize else None  # validates values
     return job_response(
         jobs.start(
             "duplicate",
             f"'{name}' → '{new}' 복제",
             [name, new],
-            lambda j: s.duplicate_dataset(name, new, body.include_flips, j, body.fill_color),
+            lambda j: s.duplicate_dataset(name, new, body.include_flips, j, body.fill_color, resize),
         )
     )
 
