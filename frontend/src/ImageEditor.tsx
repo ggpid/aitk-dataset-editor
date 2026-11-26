@@ -9,7 +9,11 @@ import { useZoom, ZoomBadge, ZoomPane } from './zoom'
  * saving uploads a lossless PNG and the server writes it in the original format.
  */
 
-type Tool = 'brush' | 'eraser' | 'fill' | 'picker' | 'crop' | 'pan'
+type Tool = 'brush' | 'eraser' | 'fill' | 'picker' | 'lasso' | 'crop' | 'pan'
+type Pt = [number, number]
+type SelOp = 'new' | 'add' | 'sub'
+/** Selection: an alpha mask (white = selected) plus the polygons drawn, for the outline. */
+type Sel = { mask: HTMLCanvasElement; polys: { pts: Pt[]; op: SelOp }[]; inverted: boolean }
 type Rect = { x: number; y: number; w: number; h: number }
 type Snapshot = ImageData
 
@@ -17,8 +21,8 @@ const EDITABLE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.ti
 export const isEditable = (it: Item) => it.kind === 'image' && EDITABLE.has(it.ext)
 
 const PREFS_KEY = 'aitk-editor.image-editor'
-type Prefs = { color: string; size: number; opacity: number; hard: boolean; tolerance: number; global: boolean }
-const DEFAULT_PREFS: Prefs = { color: '#ffffff', size: 12, opacity: 100, hard: false, tolerance: 16, global: false }
+type Prefs = { color: string; size: number; opacity: number; hard: boolean; tolerance: number; global: boolean; selAA: boolean }
+const DEFAULT_PREFS: Prefs = { color: '#ffffff', size: 12, opacity: 100, hard: false, tolerance: 16, global: false, selAA: false }
 function loadPrefs(): Prefs {
   try {
     return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
@@ -190,7 +194,7 @@ export default function ImageEditor({
   const history = useRef<Snapshot[]>([])
   const hIndex = useRef(0)
   const savedAt = useRef(0)
-  const [, setRev] = useState(0)
+  const [rev, setRev] = useState(0)
   const bump = () => setRev((r) => r + 1)
   const dirty = hIndex.current !== savedAt.current
   const dirtyRef = useRef(false)
@@ -223,7 +227,22 @@ export default function ImageEditor({
   const [updateFlip, setUpdateFlip] = useState(true)
   const [saving, setSaving] = useState(false)
 
+  // selection (polygonal lasso)
+  const selRef = useRef<Sel | null>(null)
+  const [selRev, setSelRev] = useState(0)
+  const setSel = (sel: Sel | null) => {
+    selRef.current = sel
+    setSelRev((r) => r + 1)
+  }
+  const sel = selRef.current
+  const [poly, setPoly] = useState<Pt[] | null>(null)
+  const polyOp = useRef<SelOp>('new')
+  const [selMode, setSelMode] = useState<SelOp>('new')
+  const dimRef = useRef<HTMLCanvasElement>(null)
+  const adjPrevRef = useRef<HTMLCanvasElement>(null)
+
   const zoom = useZoom(item?.path, tool === 'pan', tool === 'pan')
+  const scale = fit * zoom.view.s // screen px per image px
 
   const flipKey = item && !item.is_flip ? `${item.key}_flip` : null
   const hasFlip = !!flipKey && items.some((i) => i.key === flipKey)
@@ -237,6 +256,8 @@ export default function ImageEditor({
     setLoadError(null)
     setCrop(null)
     setAdj({ b: 0, c: 0, s: 0 })
+    selRef.current = null
+    setPoly(null)
     setSaveName(`${item.name.slice(0, item.name.length - item.ext.length)}_edit`)
     const img = new Image()
     img.onload = () => {
@@ -302,6 +323,7 @@ export default function ImageEditor({
       c.width = snap.width
       c.height = snap.height
     }
+    if (selRef.current && (selRef.current.mask.width !== snap.width || selRef.current.mask.height !== snap.height)) setSel(null)
     ctx2d(c).putImageData(snap, 0, 0)
     hIndex.current = i
     setSize({ w: snap.width, h: snap.height })
@@ -324,14 +346,169 @@ export default function ImageEditor({
     setResizeW(out.width)
     setResizeH(out.height)
     setCrop(null)
+    setSel(null) // geometry changed
+    setPoly(null)
     commit()
   }
+
+  /** Write ``next`` (a full-size version of the image) into the canvas, but only inside the
+   * selection when there is one (partial mask alpha blends old and new). */
+  const commitMasked = (next: HTMLCanvasElement) => {
+    const c = canvasRef.current!
+    const ctx = ctx2d(c)
+    const m = selRef.current?.mask
+    ctx.save()
+    if (!m) {
+      ctx.globalCompositeOperation = 'copy'
+      ctx.drawImage(next, 0, 0)
+    } else {
+      const inside = makeCanvas(c.width, c.height)
+      const ictx = ctx2d(inside)
+      ictx.drawImage(next, 0, 0)
+      ictx.globalCompositeOperation = 'destination-in'
+      ictx.drawImage(m, 0, 0)
+      ctx.globalCompositeOperation = 'destination-out'
+      ctx.drawImage(m, 0, 0)
+      ctx.globalCompositeOperation = 'lighter' // old·(1-a) + new·a
+      ctx.drawImage(inside, 0, 0)
+    }
+    ctx.restore()
+    commit()
+  }
+  const copyOfCanvas = () => {
+    const c = canvasRef.current!
+    const out = makeCanvas(c.width, c.height)
+    ctx2d(out).drawImage(c, 0, 0)
+    return out
+  }
+
+  // ---- selection ------------------------------------------------------------------
+  const finishPoly = (pts: Pt[]) => {
+    setPoly(null)
+    if (pts.length < 3) return
+    const c = canvasRef.current!
+    const tmp = makeCanvas(c.width, c.height)
+    const t = ctx2d(tmp)
+    t.fillStyle = '#fff'
+    t.beginPath()
+    pts.forEach(([x, y], i) => (i ? t.lineTo(x, y) : t.moveTo(x, y)))
+    t.closePath()
+    t.fill()
+    if (!prefsRef.current.selAA) {
+      // hard edge: a pixel is selected when at least half of it is inside the polygon
+      const img = t.getImageData(0, 0, tmp.width, tmp.height)
+      const d = img.data
+      for (let i = 3; i < d.length; i += 4) {
+        const on = d[i] >= 128
+        d[i - 3] = d[i - 2] = d[i - 1] = 255
+        d[i] = on ? 255 : 0
+      }
+      t.putImageData(img, 0, 0)
+    }
+    const op = polyOp.current
+    const cur = selRef.current
+    if (op === 'new' || !cur) {
+      if (op === 'sub') return // nothing to subtract from
+      setSel({ mask: tmp, polys: [{ pts, op: 'new' }], inverted: false })
+      return
+    }
+    const m = ctx2d(cur.mask)
+    m.save()
+    m.globalCompositeOperation = op === 'add' ? 'source-over' : 'destination-out'
+    m.drawImage(tmp, 0, 0)
+    m.restore()
+    setSel({ ...cur, polys: [...cur.polys, { pts, op }] })
+  }
+  const selectAll = () => {
+    const c = canvasRef.current!
+    const m = makeCanvas(c.width, c.height)
+    const mctx = ctx2d(m)
+    mctx.fillStyle = '#fff'
+    mctx.fillRect(0, 0, m.width, m.height)
+    const pts: Pt[] = [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]]
+    setSel({ mask: m, polys: [{ pts, op: 'new' }], inverted: false })
+  }
+  const invertSel = () => {
+    const cur = selRef.current
+    if (!cur) return selectAll()
+    const m = makeCanvas(cur.mask.width, cur.mask.height)
+    const mctx = ctx2d(m)
+    mctx.fillStyle = '#fff'
+    mctx.fillRect(0, 0, m.width, m.height)
+    mctx.globalCompositeOperation = 'destination-out'
+    mctx.drawImage(cur.mask, 0, 0)
+    setSel({ mask: m, polys: cur.polys, inverted: !cur.inverted })
+  }
+  const deleteSelected = () => {
+    if (!selRef.current) return
+    const c = canvasRef.current!
+    commitMasked(makeCanvas(c.width, c.height))
+  }
+  const fillSelected = () => {
+    if (!selRef.current) return
+    const next = copyOfCanvas()
+    const n = ctx2d(next)
+    n.globalAlpha = prefs.opacity / 100
+    n.fillStyle = prefs.color
+    n.fillRect(0, 0, next.width, next.height)
+    commitMasked(next)
+  }
+  const cropToSel = () => {
+    const m = selRef.current?.mask
+    if (!m) return
+    const d = ctx2d(m).getImageData(0, 0, m.width, m.height).data
+    let x0 = m.width, y0 = m.height, x1 = -1, y1 = -1
+    for (let y = 0; y < m.height; y++)
+      for (let x = 0; x < m.width; x++)
+        if (d[(y * m.width + x) * 4 + 3]) {
+          if (x < x0) x0 = x
+          if (x > x1) x1 = x
+          if (y < y0) y0 = y
+          if (y > y1) y1 = y
+        }
+    if (x1 < 0) return toast('선택된 픽셀이 없습니다.', 'info')
+    const out = makeCanvas(x1 - x0 + 1, y1 - y0 + 1)
+    ctx2d(out).drawImage(canvasRef.current!, x0, y0, out.width, out.height, 0, 0, out.width, out.height)
+    replaceWith(out)
+  }
+
+  // Dim everything outside the selection.
+  useEffect(() => {
+    const dim = dimRef.current
+    const m = selRef.current?.mask
+    if (!dim || !m) return
+    dim.width = m.width
+    dim.height = m.height
+    const d = ctx2d(dim)
+    d.fillStyle = 'rgba(0,0,0,0.45)'
+    d.fillRect(0, 0, dim.width, dim.height)
+    d.globalCompositeOperation = 'destination-out'
+    d.drawImage(m, 0, 0)
+    d.globalCompositeOperation = 'source-over'
+  }, [selRev, size])
+
+  // Colour-correction preview limited to the selection: a masked copy with the CSS filter.
+  const adjActive = !!(adj.b || adj.c || adj.s)
+  useEffect(() => {
+    const pv = adjPrevRef.current
+    const m = selRef.current?.mask
+    if (!pv || !m || !adjActive) return
+    const c = canvasRef.current!
+    pv.width = c.width
+    pv.height = c.height
+    const p = ctx2d(pv)
+    p.drawImage(c, 0, 0)
+    p.globalCompositeOperation = 'destination-in'
+    p.drawImage(m, 0, 0)
+    p.globalCompositeOperation = 'source-over'
+  }, [adjActive, selRev, rev])
 
   // ---- painting -----------------------------------------------------------
   const stroke = useRef<{
     id: number
     base: HTMLCanvasElement
     layer: HTMLCanvasElement
+    masked: HTMLCanvasElement | null // layer clipped to the selection
     last: [number, number]
     raf: number
   } | null>(null)
@@ -356,7 +533,17 @@ export default function ImageEditor({
     ctx.drawImage(s.base, 0, 0)
     ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
     ctx.globalAlpha = p.opacity / 100
-    ctx.drawImage(s.layer, 0, 0)
+    let layer = s.layer
+    const m = selRef.current?.mask
+    if (m && s.masked) {
+      const k = ctx2d(s.masked)
+      k.globalCompositeOperation = 'copy'
+      k.drawImage(s.layer, 0, 0)
+      k.globalCompositeOperation = 'destination-in'
+      k.drawImage(m, 0, 0)
+      layer = s.masked
+    }
+    ctx.drawImage(layer, 0, 0)
     ctx.restore()
   }
   const schedule = () => {
@@ -384,8 +571,22 @@ export default function ImageEditor({
       const img = ctx.getImageData(0, 0, c.width, c.height)
       const [r, g, b] = hexToRgb(p.color)
       floodFill(img, px, py, [r, g, b, Math.round((p.opacity / 100) * 255)], p.tolerance, p.global)
-      ctx.putImageData(img, 0, 0)
-      commit()
+      const next = makeCanvas(c.width, c.height)
+      ctx2d(next).putImageData(img, 0, 0)
+      commitMasked(next)
+      return
+    }
+    if (tool === 'lasso') {
+      const pt: Pt = [Math.min(c.width, Math.max(0, x)), Math.min(c.height, Math.max(0, y))]
+      if (!poly) {
+        polyOp.current = e.shiftKey ? 'add' : e.altKey ? 'sub' : selMode
+        setPoly([pt])
+        return
+      }
+      const [fx, fy] = poly[0]
+      const nearFirst = Math.hypot(fx - pt[0], fy - pt[1]) * scale < 8
+      if (poly.length >= 3 && (nearFirst || e.detail >= 2)) finishPoly(poly)
+      else setPoly([...poly, pt])
       return
     }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
@@ -405,7 +606,7 @@ export default function ImageEditor({
     const start: [number, number] = e.shiftKey && lastPoint.current ? lastPoint.current : [x, y]
     if (e.shiftKey && lastPoint.current) strokeLine(lctx, start, [x, y], p.size, p.hard)
     else stamp(lctx, x, y, p.size, p.hard)
-    stroke.current = { id: e.pointerId, base, layer, last: [x, y], raf: 0 }
+    stroke.current = { id: e.pointerId, base, layer, masked: selRef.current ? makeCanvas(c.width, c.height) : null, last: [x, y], raf: 0 }
     schedule()
   }
 
@@ -520,9 +721,10 @@ export default function ImageEditor({
     const ctx = ctx2d(c)
     const img = ctx.getImageData(0, 0, c.width, c.height)
     adjust(img, adj.b, adj.c, adj.s)
-    ctx.putImageData(img, 0, 0)
+    const next = makeCanvas(c.width, c.height)
+    ctx2d(next).putImageData(img, 0, 0)
     setAdj({ b: 0, c: 0, s: 0 })
-    commit()
+    commitMasked(next)
   }
   const fillTransparent = () => {
     const c = canvasRef.current!
@@ -531,7 +733,7 @@ export default function ImageEditor({
     ctx.fillStyle = prefs.color
     ctx.fillRect(0, 0, out.width, out.height)
     ctx.drawImage(c, 0, 0)
-    replaceWith(out)
+    commitMasked(out)
   }
 
   // ---- save / navigation ----------------------------------------------------------
@@ -570,7 +772,10 @@ export default function ImageEditor({
     if (ni < 0 || ni >= items.length) return
     leave(() => setPath(items[ni].path))
   }
-  const close = () => leave(onClose)
+  const close = () => {
+    if (poly) return setPoly(null) // Esc cancels the polygon being drawn first
+    leave(onClose)
+  }
 
   // ---- keyboard ---------------------------------------------------------------
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
@@ -588,9 +793,29 @@ export default function ImageEditor({
     } else if (mod && k === 's') {
       e.preventDefault()
       save()
+    } else if (mod && k === 'a') {
+      e.preventDefault()
+      selectAll()
+    } else if (mod && k === 'd') {
+      e.preventDefault()
+      setSel(null)
+      setPoly(null)
+    } else if (mod && e.shiftKey && k === 'i') {
+      e.preventDefault()
+      invertSel()
     } else if (mod) {
       return
-    } else if (k === 'b') setTool('brush')
+    } else if (e.key === 'Enter' && poly) {
+      e.preventDefault()
+      finishPoly(poly)
+    } else if (e.key === 'Backspace' && poly) {
+      e.preventDefault()
+      setPoly(poly.length > 1 ? poly.slice(0, -1) : null)
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selRef.current) {
+      e.preventDefault()
+      deleteSelected()
+    } else if (k === 'l') setTool('lasso')
+    else if (k === 'b') setTool('brush')
     else if (k === 'e') setTool('eraser')
     else if (k === 'g') setTool('fill')
     else if (k === 'i') setTool('picker')
@@ -611,9 +836,8 @@ export default function ImageEditor({
   }, [])
 
   if (!item) return null
-  const scale = fit * zoom.view.s // screen px per image px
   const pct = (v: number, of: number) => `${(v / of) * 100}%`
-  const filter = adj.b || adj.c || adj.s ? `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})` : undefined
+  const filter = !sel && adj.b || adj.c || adj.s ? `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})` : undefined
   const brushTool = tool === 'brush' || tool === 'eraser'
 
   const tools: [Tool, string, string][] = [
@@ -621,8 +845,9 @@ export default function ImageEditor({
     ['eraser', '⌫ 지우개', 'E'],
     ['fill', '🪣 채우기', 'G'],
     ['picker', '💧 스포이드', 'I'],
+    ['lasso', '⬠ 다각형 선택', 'L'],
     ['crop', '✂ 자르기', 'C'],
-    ['pan', '✋ 이동', 'H'],
+    ['pan', '✋ 화면 이동', 'H · Space'],
   ]
 
   return (
@@ -677,6 +902,41 @@ export default function ImageEditor({
                     visibility: loading ? 'hidden' : undefined,
                   }}
                 />
+                {sel && adjActive && (
+                  <canvas
+                    ref={adjPrevRef}
+                    className="ie-overlay"
+                    style={{ width: size.w * fit, height: size.h * fit, filter: `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})`, imageRendering: scale >= 2 ? 'pixelated' : undefined }}
+                  />
+                )}
+                {sel && <canvas ref={dimRef} className="ie-overlay" style={{ width: size.w * fit, height: size.h * fit, imageRendering: scale >= 2 ? 'pixelated' : undefined }} />}
+                {(sel || poly) && (
+                  <svg className="ie-sel" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                    {sel?.polys.map((pl, i) => {
+                      const pts = pl.pts.map((q) => q.join(',')).join(' ')
+                      return (
+                        <g key={i} className={pl.op === 'sub' ? 'sub' : ''}>
+                          <polygon points={pts} className="ants-bg" vectorEffect="non-scaling-stroke" />
+                          <polygon points={pts} className="ants" vectorEffect="non-scaling-stroke" />
+                        </g>
+                      )
+                    })}
+                    {poly && (
+                      <g className={polyOp.current === 'sub' ? 'sub' : ''}>
+                        {(() => {
+                          const pts = [...poly, ...(cursor ? [cursor] : [])].map((q) => q.join(',')).join(' ')
+                          return (
+                            <>
+                              <polyline points={pts} className="ants-bg" vectorEffect="non-scaling-stroke" />
+                              <polyline points={pts} className="ants" vectorEffect="non-scaling-stroke" />
+                            </>
+                          )
+                        })()}
+                        <circle cx={poly[0][0]} cy={poly[0][1]} r={5 / scale} className="ie-first" vectorEffect="non-scaling-stroke" />
+                      </g>
+                    )}
+                  </svg>
+                )}
                 {crop && crop.w > 0 && crop.h > 0 && (
                   <div
                     className="ie-crop"
@@ -697,6 +957,17 @@ export default function ImageEditor({
               </div>
             </ZoomPane>
             <ZoomBadge zoom={zoom} hint="휠 확대 · Space/가운데 버튼 드래그 이동" />
+            <div className="ie-zoom-btns">
+              <button onClick={() => zoom.zoomBy(1 / 1.5)} disabled={zoom.view.s <= 1} title="축소">
+                −
+              </button>
+              <button onClick={() => zoom.zoomBy(1.5)} title="확대">
+                +
+              </button>
+              <button onClick={zoom.reset} title="화면에 맞춤 (0)">
+                맞춤
+              </button>
+            </div>
             {loading && <div className="ie-msg muted">불러오는 중…</div>}
             {loadError && <div className="ie-msg error">{loadError}</div>}
             {cursor && !loading && (
@@ -719,7 +990,7 @@ export default function ImageEditor({
               </div>
             </div>
 
-            {(brushTool || tool === 'fill' || tool === 'picker') && (
+            {(brushTool || tool === 'fill' || tool === 'picker' || tool === 'lasso') && (
               <div className="pe-group">
                 <div className="pe-label">색</div>
                 <div className="row small">
@@ -785,6 +1056,69 @@ export default function ImageEditor({
               </div>
             )}
             {tool === 'picker' && <div className="muted small">이미지를 클릭하면 그 픽셀의 색을 가져옵니다.</div>}
+            {tool === 'pan' && (
+              <div className="muted small">
+                {zoom.view.s > 1
+                  ? '드래그해서 보이는 부분을 옮깁니다.'
+                  : '먼저 휠이나 + 버튼으로 확대한 뒤 드래그해서 보이는 부분을 옮기세요.'}{' '}
+                다른 도구를 쓰는 중에도 Space 를 누른 채(또는 가운데 버튼으로) 드래그하면 이동합니다.
+              </div>
+            )}
+            {tool === 'lasso' && (
+              <div className="pe-group small">
+                <div className="row wrap">
+                  {(
+                    [
+                      ['new', '새 선택'],
+                      ['add', '추가 (Shift)'],
+                      ['sub', '빼기 (Alt)'],
+                    ] as const
+                  ).map(([m, label]) => (
+                    <button key={m} className={`chip ${selMode === m ? 'active' : ''}`} onClick={() => setSelMode(m)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="check">
+                  <input type="checkbox" checked={prefs.selAA} onChange={(e) => setPrefs({ selAA: e.target.checked })} />
+                  가장자리 부드럽게 (끄면 픽셀 단위 · 마스크용)
+                </label>
+                <span className="muted">
+                  클릭해서 꼭짓점 추가 → 첫 점 클릭·더블클릭·Enter 로 닫기. Backspace 마지막 점 취소, Esc 그리기 취소.
+                  {poly && <b> 꼭짓점 {poly.length}개</b>}
+                </span>
+              </div>
+            )}
+            {sel && (
+              <div className="pe-group small ie-selbox">
+                <div className="pe-label">선택 영역 {sel.inverted && <span className="muted">(반전됨)</span>}</div>
+                <span className="muted">브러시·지우개·채우기·색 보정·투명 채우기가 선택 영역 안에서만 적용됩니다.</span>
+                <div className="row wrap">
+                  <button className="chip" onClick={invertSel} title="Ctrl+Shift+I">
+                    반전
+                  </button>
+                  <button className="chip" onClick={() => setSel(null)} title="Ctrl+D">
+                    선택 해제
+                  </button>
+                  <button className="chip" onClick={deleteSelected} title="Delete">
+                    내용 지우기
+                  </button>
+                  <button className="chip" onClick={fillSelected}>
+                    현재 색으로 채우기
+                  </button>
+                  <button className="chip" onClick={cropToSel}>
+                    선택 범위로 자르기
+                  </button>
+                </div>
+              </div>
+            )}
+            {!sel && tool === 'lasso' && (
+              <div className="row wrap small">
+                <button className="chip" onClick={selectAll} title="Ctrl+A">
+                  전체 선택
+                </button>
+              </div>
+            )}
             {tool === 'crop' && (
               <div className="pe-group small">
                 <span className="muted">드래그해서 영역을 고르세요 (Shift: 정사각형).</span>

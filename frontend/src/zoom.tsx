@@ -17,6 +17,8 @@ export interface Zoom {
   /** True while Space is held (Space+drag pans in every mode). */
   spaceHeld: () => boolean
   panning: boolean
+  /** Zoom in/out by a factor around the pane centre. */
+  zoomBy: (k: number) => void
 }
 
 function isTyping(t: EventTarget | null) {
@@ -146,7 +148,21 @@ export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoo
     }
   }, [reset])
 
-  return { view, reset, containerRef: setEl, spaceHeld: () => space.current, panning }
+  const zoomBy = useCallback(
+    (k: number) => {
+      const pane = el?.querySelector('.zoom-pane') as HTMLElement | null
+      if (!pane) return
+      const w = pane.clientWidth
+      const h = pane.clientHeight
+      const v = viewRef.current
+      const s = Math.min(MAX, Math.max(MIN, v.s * k))
+      const f = s / v.s
+      setView(clamp({ s, x: w / 2 - (w / 2 - v.x) * f, y: h / 2 - (h / 2 - v.y) * f }, w, h))
+    },
+    [el],
+  )
+
+  return { view, reset, containerRef: setEl, spaceHeld: () => space.current, panning, zoomBy }
 }
 
 /** A clipped area whose content follows the shared zoom transform. */

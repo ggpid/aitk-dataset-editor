@@ -1818,3 +1818,65 @@ main > .spinner {
     border-top: 1px solid var(--border);
   }
 }
+
+.ie-canvas-wrap.tool-lasso {
+  cursor: crosshair;
+}
+.ie-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.ie-sel {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.ie-sel polygon,
+.ie-sel polyline {
+  fill: none;
+  stroke-width: 1px;
+}
+.ie-sel .ants-bg {
+  stroke: #000;
+}
+.ie-sel .ants {
+  stroke: #fff;
+  stroke-dasharray: 4 4;
+  animation: ie-ants 0.6s linear infinite;
+}
+.ie-sel .sub .ants {
+  stroke: #ff8a8a;
+}
+@keyframes ie-ants {
+  to {
+    stroke-dashoffset: -8;
+  }
+}
+.ie-first {
+  fill: rgba(255, 255, 255, 0.4);
+  stroke: #fff;
+  stroke-width: 1px;
+}
+.ie-zoom-btns {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 6;
+  display: flex;
+  gap: 4px;
+}
+.ie-zoom-btns button {
+  font-size: 12px;
+  padding: 2px 10px;
+  background: rgba(20, 22, 28, 0.85);
+}
+.ie-selbox {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px;
+}
