@@ -5,6 +5,7 @@ import { CaptionEditor, Media, OpenDetailButton, useArrowKeys } from '../compone
 import AlphaMaskDialog from '../AlphaMaskDialog'
 import DenoiseDialog from '../DenoiseDialog'
 import PatternEditor from '../PatternEditor'
+import ImageEditor, { isEditable } from '../ImageEditor'
 import RenameItemsDialog from '../RenameItemsDialog'
 import CaptionBatchDialog from '../CaptionBatchDialog'
 import ColorAuditDialog from '../ColorAuditDialog'
@@ -36,6 +37,7 @@ export default function DatasetPage() {
   const [denoising, setDenoising] = useState(false)
   const [patterns, setPatterns] = useState<PatternList | null>(null)
   const [patternItem, setPatternItem] = useState<Item | null>(null)
+  const [editItem, setEditItem] = useState<Item | null>(null)
   const [renamingItems, setRenamingItems] = useState<string[] | null>(null)
   const [captioning, setCaptioning] = useState<string[] | null>(null)
   const [auditing, setAuditing] = useState<string[] | null>(null)
@@ -379,6 +381,11 @@ export default function DatasetPage() {
                   <div className="tile-name" title={it.path}>
                     {it.path}
                   </div>
+                  {isEditable(it) && (
+                    <button className="pattern-btn" title="이미지 편집 (브러시·지우개·자르기·회전·크기·색 보정)" onClick={() => setEditItem(it)}>
+                      ✎ 편집
+                    </button>
+                  )}
                   {it.kind === 'image' && (
                     <button
                       className={`pattern-btn ${patterns && it.key in patterns.items ? 'has' : ''}`}
@@ -410,6 +417,19 @@ export default function DatasetPage() {
           onClose={() => setViewing(null)}
           onCaption={updateCaption}
           onDelete={(it) => deletePaths([it.path])}
+          onEdit={(it) => {
+            setViewing(null)
+            setEditItem(it)
+          }}
+        />
+      )}
+      {editItem && (
+        <ImageEditor
+          dataset={name}
+          items={shown.filter(isEditable)}
+          startIndex={Math.max(0, shown.filter(isEditable).indexOf(editItem))}
+          onClose={() => setEditItem(null)}
+          onSaved={load}
         />
       )}
       {auditing && (
@@ -501,6 +521,7 @@ function Lightbox({
   onClose,
   onCaption,
   onDelete,
+  onEdit,
 }: {
   dataset: string
   items: Item[]
@@ -509,6 +530,7 @@ function Lightbox({
   onClose: () => void
   onCaption: (path: string, caption: string) => void
   onDelete: (it: Item) => void
+  onEdit: (it: Item) => void
 }) {
   const it = items[index]
   const prev = useCallback(() => setIndex(Math.max(0, index - 1)), [index, setIndex])
@@ -543,6 +565,11 @@ function Lightbox({
           <CaptionEditor dataset={dataset} item={it} rows={10} onSaved={(c) => onCaption(it.path, c)} />
           <small className="muted">Ctrl+Enter 또는 포커스 해제 시 저장 · ←/→ 이동 · 휠 확대/축소, 드래그 이동, 더블클릭·0 원래 크기 · Esc 닫기</small>
           <div className="spacer" />
+          {isEditable(it) && (
+            <button onClick={() => onEdit(it)} title="브러시·지우개·자르기·회전·크기·색 보정">
+              ✎ 이미지 편집
+            </button>
+          )}
           <button onClick={() => triggerDownload(downloadUrl(dataset, it))} title="원본 파일 다운로드">
             ⬇ 다운로드
           </button>

@@ -84,6 +84,13 @@ class JobManager:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
 
+    def ensure_idle(self, datasets: list[str]) -> None:
+        """Raise 409 when a running job uses one of ``datasets`` (for quick synchronous edits)."""
+        with self._lock:
+            for j in self._jobs.values():
+                if j.status == "running" and set(j.datasets) & set(datasets):
+                    raise DatasetError(f"'{j.title}' 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.", 409)
+
     def start(
         self, kind: str, title: str, datasets: list[str], fn: Callable[[Job], Any]
     ) -> Job:

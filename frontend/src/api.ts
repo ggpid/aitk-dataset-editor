@@ -295,6 +295,14 @@ export const api = {
       fill_color: fillColor,
       resize,
     }),
+  editImage: (dataset: string, path: string, png: Blob, saveAs: string, updateFlip: boolean) => {
+    const form = new FormData()
+    form.append('path', path)
+    form.append('file', png, 'edit.png')
+    form.append('save_as', saveAs)
+    form.append('update_flip', String(updateFlip))
+    return request<{ item: Item; flip_updated: boolean }>('POST', `${ds(dataset)}/edit-image`, form)
+  },
   mergeDatasets: <D extends boolean>(body: {
     sources: string[]
     name: string

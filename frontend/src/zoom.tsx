@@ -30,8 +30,9 @@ function isTyping(t: EventTarget | null) {
  * transform, so side-by-side panes zoom in sync.
  *
  * leftPan: whether a plain left-button drag pans (middle-drag and Space+drag always pan).
+ * dblReset: whether double-click resets the zoom (off while drawing in the image editor).
  */
-export function useZoom(resetKey: unknown, leftPan = true): Zoom {
+export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoom {
   const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 })
   const viewRef = useRef(view)
   viewRef.current = view
@@ -39,6 +40,8 @@ export function useZoom(resetKey: unknown, leftPan = true): Zoom {
   const space = useRef(false)
   const leftPanRef = useRef(leftPan)
   leftPanRef.current = leftPan
+  const dblResetRef = useRef(dblReset)
+  dblResetRef.current = dblReset
   const [panning, setPanning] = useState(false)
 
   const reset = useCallback(() => setView({ s: 1, x: 0, y: 0 }), [])
@@ -104,7 +107,7 @@ export function useZoom(resetKey: unknown, leftPan = true): Zoom {
       setPanning(false)
     }
     const onDbl = (e: MouseEvent) => {
-      if (!isTyping(e.target) && paneOf(e.target)) reset()
+      if (dblResetRef.current && !isTyping(e.target) && paneOf(e.target)) reset()
     }
     // Capture phase so panning wins over other mousedown handlers (e.g. swipe line).
     el.addEventListener('wheel', onWheel, { passive: false })

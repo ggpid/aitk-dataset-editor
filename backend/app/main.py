@@ -4,13 +4,13 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import alphamask, captions, coloraudit, config, denoise, merge, overlay, pattern, renaming, sam, wallmask
+from . import alphamask, captions, coloraudit, config, denoise, imageedit, merge, overlay, pattern, renaming, sam, wallmask
 from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, ResizeSpec, clean_rename_name, compare, parse_rgb
 from .jobs import jobs
 from .thumbs import thumbnail
@@ -193,6 +193,20 @@ async def upload(name: str, files: list[UploadFile] = File(...)):
     payload = [(f.filename or "", await f.read()) for f in files]
     saved = await run_in_threadpool(store().save_files, name, payload)
     return {"files": saved}
+
+
+@app.post("/api/datasets/{name}/edit-image")
+async def edit_image(
+    name: str,
+    path: str = Form(...),
+    file: UploadFile = File(...),
+    save_as: str = Form(""),
+    update_flip: bool = Form(True),
+):
+    s = store()
+    jobs.ensure_idle([name])
+    data = await file.read()
+    return await run_in_threadpool(imageedit.save_edit, s, name, path, data, save_as.strip() or None, update_flip)
 
 
 class CaptionBody(BaseModel):
