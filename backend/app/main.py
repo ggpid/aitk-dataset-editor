@@ -122,6 +122,8 @@ class DuplicateBody(BaseModel):
     include_flips: bool = True
     fill_color: str | None = None  # "#rrggbb": make transparent areas opaque with this colour
     resize: ResizeBody | None = None  # resize still images while copying
+    # Copy only these items (with captions); include_flips then adds their linked _flip/original.
+    paths: list[str] | None = None
 
 
 class MergeBody(BaseModel):
@@ -156,10 +158,10 @@ def merge_datasets(body: MergeBody):
 
 
 @app.get("/api/datasets/{name}/duplicate-name")
-def suggest_duplicate_name(name: str):
+def suggest_duplicate_name(name: str, suffix: str = "copy"):
     s = store()
     s.dataset_dir(name)
-    return {"name": s.suggest_copy_name(name)}
+    return {"name": s.suggest_copy_name(name, suffix if suffix in ("copy", "selected") else "copy")}
 
 
 @app.post("/api/datasets/{name}/duplicate")
@@ -173,12 +175,18 @@ def duplicate_dataset(name: str, body: DuplicateBody):
     if body.fill_color:
         parse_rgb(body.fill_color)
     resize = ResizeSpec(**body.resize.model_dump()) if body.resize else None  # validates values
+    if body.paths is not None:
+        if not body.paths:
+            raise DatasetError("복제할 항목을 선택하세요.")
+        for rel in body.paths:
+            if not s.item_path(name, rel).is_file():
+                raise DatasetError(f"파일을 찾을 수 없습니다: {rel}", 404)
     return job_response(
         jobs.start(
             "duplicate",
-            f"'{name}' → '{new}' 복제",
+            f"'{name}' → '{new}' 복제" + (f" (선택 {len(body.paths)}개)" if body.paths is not None else ""),
             [name, new],
-            lambda j: s.duplicate_dataset(name, new, body.include_flips, j, body.fill_color, resize),
+            lambda j: s.duplicate_dataset(name, new, body.include_flips, j, body.fill_color, resize, body.paths),
         )
     )
 

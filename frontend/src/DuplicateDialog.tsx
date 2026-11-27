@@ -7,11 +7,17 @@ import { errorText, Modal, Spinner, useUi } from './ui'
 export default function DuplicateDialog({
   name,
   hasFlips,
+  paths,
+  linkedCount = 0,
   onClose,
   onDuplicated,
 }: {
   name: string
   hasFlips: boolean
+  /** Copy only these items into a new dataset (selection mode). */
+  paths?: string[]
+  /** How many linked _flip / original files of ``paths`` exist outside the selection. */
+  linkedCount?: number
   onClose: () => void
   onDuplicated: (newName: string) => void
 }) {
@@ -37,10 +43,10 @@ export default function DuplicateDialog({
 
   useEffect(() => {
     api
-      .suggestDuplicateName(name)
+      .suggestDuplicateName(name, paths ? 'selected' : 'copy')
       .then((r) => setValue(r.name))
-      .catch(() => setValue(`${name}_copy`))
-  }, [name])
+      .catch(() => setValue(`${name}_${paths ? 'selected' : 'copy'}`))
+  }, [name, paths])
 
   const final = previewName(value ?? '')
   const invalid = !final || final.startsWith('.') || !/[^_.-]/.test(final)
@@ -64,7 +70,14 @@ export default function DuplicateDialog({
     let started: Awaited<ReturnType<typeof api.duplicateDataset>>
     try {
       // Name problems (invalid / already exists) come back here, so the dialog stays open for them.
-      started = await api.duplicateDataset(name, value, includeFlips, fill ? fillColor : null, resizeOn ? resize : null)
+      started = await api.duplicateDataset(
+        name,
+        value,
+        paths ? includeFlips && linkedCount > 0 : includeFlips,
+        fill ? fillColor : null,
+        resizeOn ? resize : null,
+        paths ?? null,
+      )
     } catch (e) {
       toast(errorText(e), 'error')
       setSaving(false)
@@ -75,7 +88,7 @@ export default function DuplicateDialog({
     try {
       const r = await runJob(() => Promise.resolve(started))
       toast(
-        `'${name}' → '${r.name}' 복제됨 (${r.count}개${r.skipped_flips ? `, _flip ${r.skipped_flips}개 제외` : ''}${fill ? `, 투명 이미지 ${r.filled}개를 ${fillColor} 로 채움` : ''}${resizeOn ? `, ${r.resized}개 크기 변경(${resizeLabel})` : ''})`,
+        `'${name}' → '${r.name}' ${paths ? '선택 항목 ' : ''}복제됨 (${r.count}개${r.linked ? `, 연결된 _flip/원본 ${r.linked}개 포함` : ''}${r.skipped_flips ? `, _flip ${r.skipped_flips}개 제외` : ''}${fill ? `, 투명 이미지 ${r.filled}개를 ${fillColor} 로 채움` : ''}${resizeOn ? `, ${r.resized}개 크기 변경(${resizeLabel})` : ''})`,
         'success',
       )
       onDuplicated(r.name)
@@ -94,14 +107,22 @@ export default function DuplicateDialog({
           submit()
         }}
       >
-        <h3>데이터셋 복제</h3>
+        <h3>{paths ? `선택한 ${paths.length}개를 새 데이터셋으로 복제` : '데이터셋 복제'}</h3>
         {value === null ? (
           <Spinner />
         ) : (
           <>
             <label className="form-field">
               <span className="muted small">
-                <b>{name}</b> 의 복사본 이름
+                {paths ? (
+                  <>
+                    <b>{name}</b> 에서 선택한 {paths.length}개 항목을 담을 새 데이터셋 이름
+                  </>
+                ) : (
+                  <>
+                    <b>{name}</b> 의 복사본 이름
+                  </>
+                )}
               </span>
               <input autoFocus value={value} onChange={(e) => setValue(e.target.value)} onFocus={(e) => e.target.select()} />
             </label>
@@ -109,7 +130,13 @@ export default function DuplicateDialog({
               폴더 이름: <code>{invalid ? '-' : final}</code>
               {!invalid && final !== value.trim() && <span className="muted"> (사용할 수 없는 문자는 _ 로 바뀝니다)</span>}
             </div>
-            {hasFlips && (
+            {paths && linkedCount > 0 && (
+              <label className="check">
+                <input type="checkbox" checked={includeFlips} onChange={(e) => setIncludeFlips(e.target.checked)} />
+                선택하지 않은 연결된 _flip·원본 {linkedCount}개도 함께 복제
+              </label>
+            )}
+            {!paths && hasFlips && (
               <label className="check">
                 <input type="checkbox" checked={!includeFlips} onChange={(e) => setIncludeFlips(!e.target.checked)} />
                 _flip 파일은 복제하지 않기
@@ -130,7 +157,12 @@ export default function DuplicateDialog({
                     ['#808080', '회색'],
                   ] as const
                 ).map(([c, label]) => (
-                  <button type="button" key={c} className={`chip ${fillColor === c ? 'active' : ''}`} onClick={() => setFillColor(c)}>
+                  <button
+                    type="button"
+                    key={c}
+                    className={`chip ${fillColor === c ? 'active' : ''}`}
+                    onClick={() => setFillColor(c)}
+                  >
                     {label}
                   </button>
                 ))}
@@ -153,7 +185,12 @@ export default function DuplicateDialog({
                       ['exact', '정확한 크기'],
                     ] as const
                   ).map(([m, label]) => (
-                    <button type="button" key={m} className={`chip ${resize.mode === m ? 'active' : ''}`} onClick={() => setResize({ mode: m })}>
+                    <button
+                      type="button"
+                      key={m}
+                      className={`chip ${resize.mode === m ? 'active' : ''}`}
+                      onClick={() => setResize({ mode: m })}
+                    >
                       {label}
                     </button>
                   ))}
@@ -163,11 +200,22 @@ export default function DuplicateDialog({
                     <>
                       <label>
                         긴 변{' '}
-                        <input type="number" min={1} max={16384} value={resize.long_side} onChange={(e) => setResize({ long_side: +e.target.value })} />{' '}
+                        <input
+                          type="number"
+                          min={1}
+                          max={16384}
+                          value={resize.long_side}
+                          onChange={(e) => setResize({ long_side: +e.target.value })}
+                        />{' '}
                         px
                       </label>
                       {[512, 768, 1024, 1536, 2048].map((n) => (
-                        <button type="button" key={n} className={`chip ${resize.long_side === n ? 'active' : ''}`} onClick={() => setResize({ long_side: n })}>
+                        <button
+                          type="button"
+                          key={n}
+                          className={`chip ${resize.long_side === n ? 'active' : ''}`}
+                          onClick={() => setResize({ long_side: n })}
+                        >
                           {n}
                         </button>
                       ))}
@@ -176,10 +224,23 @@ export default function DuplicateDialog({
                   {resize.mode === 'scale' && (
                     <>
                       <label>
-                        <input type="number" min={1} max={1000} step="any" value={resize.scale} onChange={(e) => setResize({ scale: +e.target.value })} /> %
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000}
+                          step="any"
+                          value={resize.scale}
+                          onChange={(e) => setResize({ scale: +e.target.value })}
+                        />{' '}
+                        %
                       </label>
                       {[25, 50, 75, 200].map((n) => (
-                        <button type="button" key={n} className={`chip ${resize.scale === n ? 'active' : ''}`} onClick={() => setResize({ scale: n })}>
+                        <button
+                          type="button"
+                          key={n}
+                          className={`chip ${resize.scale === n ? 'active' : ''}`}
+                          onClick={() => setResize({ scale: n })}
+                        >
                           {n}%
                         </button>
                       ))}
@@ -187,24 +248,52 @@ export default function DuplicateDialog({
                   )}
                   {resize.mode === 'exact' && (
                     <label>
-                      <input type="number" min={1} max={16384} value={resize.width} onChange={(e) => setResize({ width: +e.target.value })} aria-label="너비" /> ×{' '}
-                      <input type="number" min={1} max={16384} value={resize.height} onChange={(e) => setResize({ height: +e.target.value })} aria-label="높이" /> px
+                      <input
+                        type="number"
+                        min={1}
+                        max={16384}
+                        value={resize.width}
+                        onChange={(e) => setResize({ width: +e.target.value })}
+                        aria-label="너비"
+                      />{' '}
+                      ×{' '}
+                      <input
+                        type="number"
+                        min={1}
+                        max={16384}
+                        value={resize.height}
+                        onChange={(e) => setResize({ height: +e.target.value })}
+                        aria-label="높이"
+                      />{' '}
+                      px
                       <span className="muted"> (비율이 다르면 늘어남)</span>
                     </label>
                   )}
                 </div>
                 {resize.mode !== 'exact' && (
                   <label className="check">
-                    <input type="checkbox" checked={resize.no_upscale} onChange={(e) => setResize({ no_upscale: e.target.checked })} />
+                    <input
+                      type="checkbox"
+                      checked={resize.no_upscale}
+                      onChange={(e) => setResize({ no_upscale: e.target.checked })}
+                    />
                     원본보다 크게 확대하지 않기
                   </label>
                 )}
                 <div className="row">
                   보간:
-                  <button type="button" className={`chip ${resize.resample === 'lanczos' ? 'active' : ''}`} onClick={() => setResize({ resample: 'lanczos' })}>
+                  <button
+                    type="button"
+                    className={`chip ${resize.resample === 'lanczos' ? 'active' : ''}`}
+                    onClick={() => setResize({ resample: 'lanczos' })}
+                  >
                     부드럽게 (Lanczos)
                   </button>
-                  <button type="button" className={`chip ${resize.resample === 'nearest' ? 'active' : ''}`} onClick={() => setResize({ resample: 'nearest' })}>
+                  <button
+                    type="button"
+                    className={`chip ${resize.resample === 'nearest' ? 'active' : ''}`}
+                    onClick={() => setResize({ resample: 'nearest' })}
+                  >
                     픽셀 유지 (Nearest)
                   </button>
                   <span className="muted">마스크·패턴 가이드처럼 색이 섞이면 안 되면 픽셀 유지</span>
@@ -215,10 +304,17 @@ export default function DuplicateDialog({
                 </span>
               </div>
             )}
-            <div className="dialog-msg small">
-              이미지·캡션·<code>_controls</code> 폴더를 복사합니다. ai-toolkit 캐시 폴더(<code>*_cache</code>)는 학습 시 다시
-              만들어지므로 복사하지 않습니다.
-            </div>
+            {paths ? (
+              <div className="dialog-msg small">
+                선택한 이미지와 그 캡션(.txt)만 하위 폴더 구조를 유지해서 새 데이터셋으로 복사합니다. 원본 데이터셋은
+                그대로입니다.
+              </div>
+            ) : (
+              <div className="dialog-msg small">
+                이미지·캡션·<code>_controls</code> 폴더를 복사합니다. ai-toolkit 캐시 폴더(<code>*_cache</code>)는 학습 시 다시
+                만들어지므로 복사하지 않습니다.
+              </div>
+            )}
           </>
         )}
         <div className="row end">

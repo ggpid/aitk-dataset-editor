@@ -213,8 +213,8 @@ class DatasetStore:
             src.rename(dst)
         return cleaned
 
-    def suggest_copy_name(self, name: str) -> str:
-        base = f"{name}_copy"
+    def suggest_copy_name(self, name: str, suffix: str = "copy") -> str:
+        base = f"{name}_{suffix}"
         candidate, n = base, 2
         while (self.root / candidate).exists():
             candidate, n = f"{base}{n}", n + 1
@@ -228,10 +228,14 @@ class DatasetStore:
         progress: Progress = NO_PROGRESS,
         fill_color: str | None = None,
         resize: "ResizeSpec | None" = None,
+        paths: list[str] | None = None,
     ) -> dict:
         """Copy a dataset folder. Hidden entries and ai-toolkit cache folders (*_cache) are skipped.
         With ``fill_color`` ("#rrggbb"), transparent areas of still images are filled with it;
-        with ``resize`` still images are resized."""
+        with ``resize`` still images are resized.
+
+        With ``paths`` only those media files (and their captions) are copied, keeping their
+        sub-folders; ``include_flips`` then also brings each one's linked ``_flip``/original."""
         src = self.dataset_dir(name)
         fill = parse_rgb(fill_color) if fill_color else None
         cleaned = clean_rename_name(new_name)
@@ -242,8 +246,26 @@ class DatasetStore:
         # Collect the files first so progress has a total.
         files: list[Path] = []
         folders: list[Path] = []
-        skipped_flips = 0
-        for root, dirs, names in os.walk(src):
+        skipped_flips = linked = 0
+        if paths is not None:
+            chosen: list[str] = []
+            for rel in dict.fromkeys(paths):
+                media = self.item_path(name, rel)
+                if not media.is_file() or media.suffix.lower() not in MEDIA_EXTS:
+                    raise DatasetError(f"파일을 찾을 수 없습니다: {rel}", 404)
+                chosen.append(media.relative_to(src).as_posix())
+            if not chosen:
+                raise DatasetError("복제할 항목을 선택하세요.")
+            extra = self._linked(name, chosen) if include_flips else []
+            linked = len(extra)
+            for rel in chosen + extra:
+                media = src / rel
+                files.append(Path(rel))
+                cap = caption_path(media)
+                if cap.is_file() and Path(cap.relative_to(src)) not in files:
+                    files.append(cap.relative_to(src))
+            folders = sorted({f.parent for f in files if f.parent != Path(".")})
+        for root, dirs, names in os.walk(src) if paths is None else ():
             dirs[:] = [d for d in dirs if not d.startswith(".") and not d.endswith("_cache")]
             folders += [Path(root, d).relative_to(src) for d in dirs]
             for n in names:
@@ -282,7 +304,14 @@ class DatasetStore:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         count = sum(1 for _ in self._iter_media(dst))
-        return {"name": cleaned, "count": count, "skipped_flips": skipped_flips, "filled": filled, "resized": resized}
+        return {
+            "name": cleaned,
+            "count": count,
+            "skipped_flips": skipped_flips,
+            "filled": filled,
+            "resized": resized,
+            "linked": linked,
+        }
 
     # ---- items --------------------------------------------------------
     def _iter_media(self, folder: Path):

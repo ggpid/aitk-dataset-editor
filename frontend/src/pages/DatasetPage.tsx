@@ -33,6 +33,7 @@ export default function DatasetPage() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
+  const [copyingSel, setCopyingSel] = useState<string[] | null>(null)
   const [alphaMasking, setAlphaMasking] = useState(false)
   const [denoising, setDenoising] = useState(false)
   const [patterns, setPatterns] = useState<PatternList | null>(null)
@@ -313,6 +314,9 @@ export default function DatasetPage() {
             <span>{selected.size}개 선택</span>
             <button onClick={() => setSelected(new Set())}>선택 해제</button>
             <button onClick={() => setAuditing([...selected])}>컬러 검사</button>
+            <button onClick={() => setCopyingSel([...selected])} title="선택한 항목(캡션 포함)만 새 데이터셋으로 복제">
+              ⧉ 새 데이터셋으로 복제
+            </button>
             <button onClick={() => setCaptioning([...selected])} disabled={busy}>
               일괄 캡션
             </button>
@@ -487,6 +491,20 @@ export default function DatasetPage() {
         />
       )}
       {alphaMasking && <AlphaMaskDialog name={name} onClose={() => setAlphaMasking(false)} onCreated={() => {}} />}
+      {copyingSel && (
+        <DuplicateDialog
+          name={name}
+          hasFlips={items.some((i) => i.is_flip)}
+          paths={copyingSel}
+          linkedCount={linkedOutside(items, copyingSel)}
+          onClose={() => setCopyingSel(null)}
+          onDuplicated={(n) => {
+            setCopyingSel(null)
+            setSelected(new Set())
+            navigate(`/datasets/${encodeURIComponent(n)}`)
+          }}
+        />
+      )}
       {duplicating && (
         <DuplicateDialog
           name={name}
@@ -511,6 +529,20 @@ export default function DatasetPage() {
       {dragging && <div className="drop-overlay">여기에 놓으면 업로드됩니다</div>}
     </div>
   )
+}
+
+/** Linked original/_flip items of ``paths`` that are not themselves in ``paths``. */
+function linkedOutside(items: Item[], paths: string[]): number {
+  const chosen = new Set(paths)
+  const byKey = new Map<string, Item[]>()
+  for (const it of items) byKey.set(it.key, [...(byKey.get(it.key) ?? []), it])
+  const out = new Set<string>()
+  for (const it of items) {
+    if (!chosen.has(it.path)) continue
+    const other = it.is_flip ? it.key.slice(0, -'_flip'.length) : `${it.key}_flip`
+    for (const o of byKey.get(other) ?? []) if (!chosen.has(o.path)) out.add(o.path)
+  }
+  return out.size
 }
 
 function Lightbox({

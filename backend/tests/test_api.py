@@ -191,14 +191,14 @@ def test_duplicate_dataset(env):
 
     assert client.get("/api/datasets/src/duplicate-name").json()["name"] == "src_copy"
     r = wait(client, client.post("/api/datasets/src/duplicate", json={"name": "src_copy"}))
-    assert r == {"name": "src_copy", "count": 2, "skipped_flips": 0, "filled": 0, "resized": 0}
+    assert r == {"name": "src_copy", "count": 2, "skipped_flips": 0, "filled": 0, "resized": 0, "linked": 0}
     c = aitk / "datasets" / "src_copy"
     assert sorted(p.name for p in c.iterdir()) == ["_controls", "a.png", "a.txt", "a_flip.png", "a_flip.txt"]
     assert (c / "a.txt").read_text() == "cap a"
     assert client.get("/api/datasets/src/duplicate-name").json()["name"] == "src_copy2"
 
     r = wait(client, client.post("/api/datasets/src/duplicate", json={"name": "no flips", "include_flips": False}))
-    assert r == {"name": "no_flips", "count": 1, "skipped_flips": 1, "filled": 0, "resized": 0}
+    assert r == {"name": "no_flips", "count": 1, "skipped_flips": 1, "filled": 0, "resized": 0, "linked": 0}
     assert sorted(p.name for p in (aitk / "datasets" / "no_flips").iterdir()) == ["_controls", "a.png", "a.txt"]
 
     assert client.post("/api/datasets/src/duplicate", json={"name": "src_copy"}).status_code == 409
@@ -473,3 +473,30 @@ def test_duplicate_resize(env):
 
     bad = client.post("/api/datasets/big/duplicate", json={"name": "big_bad", "resize": {"mode": "long_side", "long_side": 0}})
     assert bad.status_code == 400 and not (aitk / "datasets" / "big_bad").exists()
+
+
+def test_duplicate_selected_items(env):
+    client, aitk = env
+    d = aitk / "datasets" / "sel"
+    (d / "sub").mkdir(parents=True)
+    for n in ["a.png", "a_flip.png", "b.png", "sub/c.jpg", "d.png"]:
+        Image.new("RGB" if n.endswith(".jpg") else "RGBA", (4, 4)).save(d / n)
+    (d / "a.txt").write_text("cap a")
+    (d / "a_flip.txt").write_text("cap a flip")
+    (d / "sub" / "c.txt").write_text("cap c")
+
+    r = wait(client, client.post("/api/datasets/sel/duplicate", json={"name": "sel_pick", "paths": ["a.png", "sub/c.jpg"]}))
+    assert r["count"] == 3 and r["linked"] == 1  # a_flip.png came along
+    out = aitk / "datasets" / "sel_pick"
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()) == [
+        "a.png", "a.txt", "a_flip.png", "a_flip.txt", "sub/c.jpg", "sub/c.txt"]
+
+    r = wait(client, client.post("/api/datasets/sel/duplicate", json={
+        "name": "sel_only", "paths": ["a.png", "b.png"], "include_flips": False, "fill_color": "#ffffff"}))
+    assert r["count"] == 2 and r["linked"] == 0 and r["filled"] == 2
+    assert sorted(p.name for p in (aitk / "datasets" / "sel_only").iterdir()) == ["a.png", "a.txt", "b.png"]
+
+    bad = client.post("/api/datasets/sel/duplicate", json={"name": "sel_bad", "paths": ["nope.png"]})
+    assert bad.status_code == 404
+    assert client.post("/api/datasets/sel/duplicate", json={"name": "sel_bad", "paths": []}).status_code == 400
+    assert not (aitk / "datasets" / "sel_bad").exists()

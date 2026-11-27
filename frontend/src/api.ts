@@ -281,19 +281,22 @@ export const api = {
   datasetStats: (name: string) => request<DatasetStats>('GET', `${ds(name)}/stats`),
   createDataset: (name: string) => request<{ name: string }>('POST', '/api/datasets', { name }),
   deleteDataset: (name: string): JobStart<null> => request('DELETE', ds(name)),
-  suggestDuplicateName: (name: string) => request<{ name: string }>('GET', `${ds(name)}/duplicate-name`),
+  suggestDuplicateName: (name: string, suffix: 'copy' | 'selected' = 'copy') =>
+    request<{ name: string }>('GET', `${ds(name)}/duplicate-name?${qs({ suffix })}`),
   duplicateDataset: (
     name: string,
     newName: string,
     includeFlips: boolean,
     fillColor: string | null = null, // "#rrggbb": fill transparent areas (opaque copy)
     resize: ResizeOptions | null = null, // resize still images while copying
-  ): JobStart<{ name: string; count: number; skipped_flips: number; filled: number; resized: number }> =>
+    paths: string[] | null = null, // copy only these items; includeFlips then adds linked _flip/originals
+  ): JobStart<{ name: string; count: number; skipped_flips: number; filled: number; resized: number; linked: number }> =>
     request('POST', `${ds(name)}/duplicate`, {
       name: newName,
       include_flips: includeFlips,
       fill_color: fillColor,
       resize,
+      paths,
     }),
   editImage: (dataset: string, path: string, png: Blob, saveAs: string, updateFlip: boolean) => {
     const form = new FormData()
