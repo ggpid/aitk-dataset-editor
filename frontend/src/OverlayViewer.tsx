@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { downloadUrl, fileUrl, triggerDownload, type Item, type Pair } from './api'
 import { CaptionEditor, useArrowKeys } from './components'
+import { isEditable } from './ImageEditor'
 import { errorText, Modal, useUi } from './ui'
 import { useZoom, ZoomBadge, ZoomPane } from './zoom'
 
@@ -114,6 +115,7 @@ export default function OverlayViewer({
   onClose,
   onCaption,
   onDelete,
+  onEdit,
 }: {
   a: string
   b: string
@@ -123,6 +125,7 @@ export default function OverlayViewer({
   onClose: () => void
   onCaption: (side: 'a' | 'b', path: string, caption: string) => void
   onDelete: (side: 'a' | 'b' | 'both') => void
+  onEdit?: (side: 'a' | 'b') => void
 }) {
   const pair = pairs[index]
   const prefs = useRef(loadPrefs()).current
@@ -246,6 +249,24 @@ export default function OverlayViewer({
             </label>
           )}
           <div className="spacer" />
+          {onEdit && (
+            <>
+              <button
+                disabled={!isEditable(pair.a)}
+                title="A 이미지 편집 (B를 바탕에 깔거나 겹쳐서 보면서)"
+                onClick={() => onEdit('a')}
+              >
+                ✎ A 편집
+              </button>
+              <button
+                disabled={!isEditable(pair.b)}
+                title="B 이미지 편집 (A를 바탕에 깔거나 겹쳐서 보면서)"
+                onClick={() => onEdit('b')}
+              >
+                ✎ B 편집
+              </button>
+            </>
+          )}
           <button title={`A 원본 다운로드 (${pair.a.name})`} onClick={() => triggerDownload(downloadUrl(a, pair.a))}>
             ⬇ A
           </button>

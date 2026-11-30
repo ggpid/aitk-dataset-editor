@@ -1880,3 +1880,29 @@ main > .spinner {
   border-radius: 8px;
   padding: 8px;
 }
+
+.ie-ref {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+.ie-canvas-wrap .ie-main {
+  position: relative;
+  z-index: 1;
+}
+.ie-canvas-wrap .ie-overlay,
+.ie-canvas-wrap .ie-sel,
+.ie-canvas-wrap .ie-crop,
+.ie-canvas-wrap .ie-brush {
+  z-index: 3;
+}
+.ie-refbox {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+}
+.ie-ref-label {
+  width: 64px;
+  flex-shrink: 0;
+}

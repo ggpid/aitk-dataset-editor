@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, type CompareResult, type DatasetSummary, type Item, type Pair } from '../api'
+import { api, fileUrl, type CompareResult, type DatasetSummary, type Item, type Pair } from '../api'
 import { CaptionEditor, Media, OpenDetailButton } from '../components'
 import DatasetCombo from '../DatasetCombo'
 import MaskDialog from '../MaskDialog'
 import { CancelledError, useJobs } from '../jobs'
 import OverlayViewer from '../OverlayViewer'
+import ImageEditor, { isEditable } from '../ImageEditor'
 import PairGrid from '../PairGrid'
 import { errorText, Spinner, useIncremental, useUi } from '../ui'
 
@@ -34,6 +35,7 @@ export default function ComparePage() {
   const [selPairs, setSelPairs] = useState<Set<string>>(new Set())
   const lastToggled = useRef<string | null>(null)
   const [viewing, setViewing] = useState<number | null>(null)
+  const [editing, setEditing] = useState<{ side: 'a' | 'b'; path: string } | null>(null)
   const [search, setSearch] = useState('')
   const [masking, setMasking] = useState(false)
   const [pairView, setPairView] = useState<'list' | 'grid'>(() => {
@@ -396,8 +398,34 @@ export default function ComparePage() {
         </>
       ) : null}
 
-      {viewing !== null && paired[viewing] && (
+      {editing && a && b && (() => {
+        const side = editing.side
+        const other = side === 'a' ? 'b' : 'a'
+        const sideItems = paired.map((p) => p[side]).filter(isEditable)
+        return (
+          <ImageEditor
+            dataset={side === 'a' ? a : b}
+            items={sideItems}
+            startIndex={Math.max(0, sideItems.findIndex((i) => i.path === editing.path))}
+            title={`${side.toUpperCase()} 편집 (${side === 'a' ? a : b})`}
+            reference={(it) => {
+              const p = paired.find((q) => q[side].path === it.path)
+              if (!p) return null
+              return { url: fileUrl(other === 'a' ? a : b, p[other]), label: `${other.toUpperCase()}: ${other === 'a' ? a : b} / ${p[other].path}` }
+            }}
+            onSaved={load}
+            onClose={(last) => {
+              // Return to the compare viewer on the pair that was open last.
+              const i = paired.findIndex((p) => p[side].path === last)
+              if (i >= 0) setViewing(i)
+              setEditing(null)
+            }}
+          />
+        )
+      })()}
+      {!editing && viewing !== null && paired[viewing] && (
         <OverlayViewer
+          onEdit={(side) => setEditing({ side, path: paired[viewing][side].path })}
           a={a}
           b={b}
           pairs={paired}

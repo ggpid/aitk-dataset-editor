@@ -78,6 +78,13 @@ export function useUi() {
 }
 
 // ---- modal ---------------------------------------------------------------
+/** True when ``el`` is inside the last (topmost) open modal. */
+export function isTopModal(el: Element | null) {
+  const all = document.querySelectorAll('.modal-backdrop')
+  const top = all[all.length - 1]
+  return !!el && !!top && (top === el || top.contains(el))
+}
+
 export function Modal({
   children,
   onClose,
@@ -87,15 +94,17 @@ export function Modal({
   onClose: () => void
   wide?: boolean
 }) {
+  const backdrop = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      // Only the topmost modal (e.g. a confirm over an editor) reacts to Escape.
+      if (e.key === 'Escape' && isTopModal(backdrop.current)) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" ref={backdrop} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={wide ? 'modal modal-wide' : 'modal'}>{children}</div>
     </div>
   )

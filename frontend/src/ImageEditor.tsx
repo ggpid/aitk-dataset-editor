@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api, fileUrl, type Item } from './api'
-import { errorText, Modal, useUi } from './ui'
+import { errorText, isTopModal, Modal, useUi } from './ui'
 import { useZoom, ZoomBadge, ZoomPane } from './zoom'
 
 /**
@@ -21,8 +21,36 @@ const EDITABLE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.ti
 export const isEditable = (it: Item) => it.kind === 'image' && EDITABLE.has(it.ext)
 
 const PREFS_KEY = 'aitk-editor.image-editor'
-type Prefs = { color: string; size: number; opacity: number; hard: boolean; tolerance: number; global: boolean; selAA: boolean }
-const DEFAULT_PREFS: Prefs = { color: '#ffffff', size: 12, opacity: 100, hard: false, tolerance: 16, global: false, selAA: false }
+type RefMode = 'under' | 'over' | 'off'
+type Prefs = {
+  color: string
+  size: number
+  opacity: number
+  hard: boolean
+  tolerance: number
+  global: boolean
+  selAA: boolean
+  refMode: RefMode // compare: the other image under / over the edited one
+  refOpacity: number
+  editOpacity: number // display-only opacity of the edited image
+  refFit: 'stretch' | 'contain'
+}
+const DEFAULT_PREFS: Prefs = {
+  color: '#ffffff',
+  size: 12,
+  opacity: 100,
+  hard: false,
+  tolerance: 16,
+  global: false,
+  selAA: false,
+  refMode: 'under',
+  refOpacity: 100,
+  editOpacity: 70,
+  refFit: 'stretch',
+}
+
+/** The image shown together with the edited one (compare view: the other side). */
+export type EditorReference = { url: string; label: string }
 function loadPrefs(): Prefs {
   try {
     return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
@@ -48,9 +76,17 @@ function makeCanvas(w: number, h: number) {
 }
 const ctx2d = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!
 
-function isTyping(t: EventTarget | null) {
+/** Whether a key press belongs to a focused form control. Sliders / checkboxes / buttons
+ * keep the editor's letter shortcuts (a slider still gets the arrow keys). */
+function isTyping(t: EventTarget | null, key = '') {
   const el = t as HTMLElement | null
-  return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.isContentEditable)
+  if (!el) return false
+  if (el.tagName === 'INPUT') {
+    const type = (el as HTMLInputElement).type
+    if (type === 'range') return key.startsWith('Arrow') || key === 'Home' || key === 'End'
+    return !['checkbox', 'radio', 'color', 'button'].includes(type)
+  }
+  return el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
 }
 
 /** Stamp a round brush tip. ``hard`` stamps whole pixels only (no anti-aliasing). */
@@ -168,12 +204,18 @@ export default function ImageEditor({
   startIndex,
   onClose,
   onSaved,
+  reference,
+  title = '이미지 편집',
 }: {
   dataset: string
   items: Item[]
   startIndex: number
-  onClose: () => void
+  /** Called with the path that was open last (so a caller can return to it). */
+  onClose: (lastPath: string) => void
   onSaved: () => void
+  /** Another image to show under / over the edited one while editing (compare). */
+  reference?: (item: Item) => EditorReference | null
+  title?: string
 }) {
   const { toast, confirm } = useUi()
   // Track the open file by path: saving reloads the item list (new mtimes, maybe a new file).
@@ -774,13 +816,13 @@ export default function ImageEditor({
   }
   const close = () => {
     if (poly) return setPoly(null) // Esc cancels the polygon being drawn first
-    leave(onClose)
+    leave(() => onClose(item.path))
   }
 
   // ---- keyboard ---------------------------------------------------------------
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   keyRef.current = (e: KeyboardEvent) => {
-    if (isTyping(e.target)) return
+    if (isTyping(e.target, e.key) || !isTopModal(canvasRef.current)) return
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
     if (mod && k === 'z') {
@@ -814,6 +856,9 @@ export default function ImageEditor({
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && selRef.current) {
       e.preventDefault()
       deleteSelected()
+    } else if (k === 'r' && reference) {
+      const order: RefMode[] = ['under', 'over', 'off']
+      setPrefs({ refMode: order[(order.indexOf(prefs.refMode) + 1) % order.length] })
     } else if (k === 'l') setTool('lasso')
     else if (k === 'b') setTool('brush')
     else if (k === 'e') setTool('eraser')
@@ -836,6 +881,24 @@ export default function ImageEditor({
   }, [])
 
   if (!item) return null
+  const ref = reference?.(item) ?? null
+  const refOn = !!ref && prefs.refMode !== 'off'
+  const refImg = refOn && (
+    <img
+      className="ie-ref"
+      src={ref!.url}
+      alt=""
+      draggable={false}
+      style={{
+        width: size.w * fit,
+        height: size.h * fit,
+        objectFit: prefs.refFit === 'stretch' ? 'fill' : 'contain',
+        opacity: prefs.refOpacity / 100,
+        zIndex: prefs.refMode === 'over' ? 2 : 0,
+        imageRendering: scale >= 2 ? 'pixelated' : undefined,
+      }}
+    />
+  )
   const pct = (v: number, of: number) => `${(v / of) * 100}%`
   const filter = !sel && adj.b || adj.c || adj.s ? `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})` : undefined
   const brushTool = tool === 'brush' || tool === 'eraser'
@@ -854,7 +917,7 @@ export default function ImageEditor({
     <Modal onClose={close} wide>
       <div className="image-editor">
         <div className="pe-head">
-          <h3>이미지 편집</h3>
+          <h3>{title}</h3>
           <button onClick={() => go(-1)} disabled={index === 0} title="이전 (←)">
             ‹ 이전
           </button>
@@ -884,17 +947,19 @@ export default function ImageEditor({
           }}>
             <ZoomPane zoom={zoom}>
               <div
-                className={`ie-canvas-wrap tool-${tool}`}
+                className={`ie-canvas-wrap tool-${tool} ${refOn && prefs.refMode === 'under' ? 'checker' : ''}`}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 onPointerCancel={onPointerUp}
                 onPointerLeave={() => setCursor(null)}
               >
+                {refImg}
                 <canvas
                   ref={canvasRef}
-                  className="checker"
+                  className={refOn && prefs.refMode === 'under' ? 'ie-main' : 'checker ie-main'}
                   style={{
+                    opacity: refOn && prefs.refMode === 'under' ? prefs.editOpacity / 100 : undefined,
                     width: size.w * fit,
                     height: size.h * fit,
                     imageRendering: scale >= 2 ? 'pixelated' : undefined,
@@ -990,6 +1055,51 @@ export default function ImageEditor({
               </div>
             </div>
 
+            {ref && (
+              <div className="pe-group small ie-refbox">
+                <div className="pe-label">비교 이미지 함께 보기</div>
+                <div className="muted break">{ref.label}</div>
+                <div className="row wrap">
+                  {(
+                    [
+                      ['under', '바탕에 깔기'],
+                      ['over', '위에 겹치기'],
+                      ['off', '숨기기'],
+                    ] as const
+                  ).map(([m, label]) => (
+                    <button key={m} className={`chip ${prefs.refMode === m ? 'active' : ''}`} onClick={() => setPrefs({ refMode: m })}>
+                      {label}
+                    </button>
+                  ))}
+                  <span className="muted">R 키로 전환</span>
+                </div>
+                {prefs.refMode === 'under' && (
+                  <label className="row">
+                    <span className="ie-ref-label">편집 이미지</span>
+                    <input type="range" min={0} max={100} value={prefs.editOpacity} onChange={(e) => setPrefs({ editOpacity: +e.target.value })} />
+                    <span className="ie-adj-val">{prefs.editOpacity}%</span>
+                  </label>
+                )}
+                {prefs.refMode !== 'off' && (
+                  <label className="row">
+                    <span className="ie-ref-label">비교 이미지</span>
+                    <input type="range" min={0} max={100} value={prefs.refOpacity} onChange={(e) => setPrefs({ refOpacity: +e.target.value })} />
+                    <span className="ie-adj-val">{prefs.refOpacity}%</span>
+                  </label>
+                )}
+                {prefs.refMode !== 'off' && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={prefs.refFit === 'stretch'}
+                      onChange={(e) => setPrefs({ refFit: e.target.checked ? 'stretch' : 'contain' })}
+                    />
+                    편집 이미지 크기에 맞춤 (끄면 비율 유지)
+                  </label>
+                )}
+                <span className="muted">투명도는 화면 표시용이며 저장되는 이미지에는 영향이 없습니다.</span>
+              </div>
+            )}
             {(brushTool || tool === 'fill' || tool === 'picker' || tool === 'lasso') && (
               <div className="pe-group">
                 <div className="pe-label">색</div>
