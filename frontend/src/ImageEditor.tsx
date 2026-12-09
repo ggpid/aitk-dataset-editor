@@ -9,11 +9,67 @@ import { useZoom, ZoomBadge, ZoomPane } from './zoom'
  * saving uploads a lossless PNG and the server writes it in the original format.
  */
 
-type Tool = 'brush' | 'eraser' | 'fill' | 'picker' | 'lasso' | 'crop' | 'pan'
+type Tool = 'brush' | 'eraser' | 'fill' | 'picker' | 'rect' | 'lasso' | 'crop' | 'pan'
 type Pt = [number, number]
 type SelOp = 'new' | 'add' | 'sub'
-/** Selection: an alpha mask (white = selected) plus the polygons drawn, for the outline. */
-type Sel = { mask: HTMLCanvasElement; polys: { pts: Pt[]; op: SelOp }[]; inverted: boolean }
+/** How a selection was made, replayable on another image (shape points are in ``base`` coordinates). */
+type SelStep = { kind: 'shape'; pts: Pt[]; op: SelOp } | { kind: 'invert' }
+/** Selection: an alpha mask (white = selected) for the current image plus the steps that made it. */
+type Sel = { mask: HTMLCanvasElement; steps: SelStep[]; base: { w: number; h: number } }
+
+/** Rasterise a polygon into a white mask; hard edges select a pixel when half of it is inside. */
+function shapeMask(pts: Pt[], w: number, h: number, aa: boolean) {
+  const tmp = makeCanvas(w, h)
+  const t = ctx2d(tmp)
+  t.fillStyle = '#fff'
+  t.beginPath()
+  pts.forEach(([x, y], i) => (i ? t.lineTo(x, y) : t.moveTo(x, y)))
+  t.closePath()
+  t.fill()
+  if (!aa) {
+    const img = t.getImageData(0, 0, w, h)
+    const d = img.data
+    for (let i = 3; i < d.length; i += 4) {
+      const on = d[i] >= 128
+      d[i - 3] = d[i - 2] = d[i - 1] = 255
+      d[i] = on ? 255 : 0
+    }
+    t.putImageData(img, 0, 0)
+  }
+  return tmp
+}
+
+/** Apply one step to ``mask`` (in place). Shapes are scaled from ``base`` to the mask size. */
+function applyStep(mask: HTMLCanvasElement, step: SelStep, base: { w: number; h: number }, aa: boolean) {
+  const m = ctx2d(mask)
+  m.save()
+  if (step.kind === 'invert') {
+    const inv = makeCanvas(mask.width, mask.height)
+    const ictx = ctx2d(inv)
+    ictx.fillStyle = '#fff'
+    ictx.fillRect(0, 0, inv.width, inv.height)
+    ictx.globalCompositeOperation = 'destination-out'
+    ictx.drawImage(mask, 0, 0)
+    m.globalCompositeOperation = 'copy'
+    m.drawImage(inv, 0, 0)
+  } else {
+    const sx = mask.width / base.w
+    const sy = mask.height / base.h
+    const pts = step.pts.map(([x, y]) => [x * sx, y * sy] as Pt)
+    const shape = shapeMask(pts, mask.width, mask.height, aa)
+    m.globalCompositeOperation = step.op === 'sub' ? 'destination-out' : step.op === 'new' ? 'copy' : 'source-over'
+    m.drawImage(shape, 0, 0)
+  }
+  m.restore()
+}
+
+function buildMask(steps: SelStep[], base: { w: number; h: number }, w: number, h: number, aa: boolean) {
+  const mask = makeCanvas(w, h)
+  for (const st of steps) applyStep(mask, st, base, aa)
+  return mask
+}
+
+const isInverted = (sel: Sel) => sel.steps.filter((s) => s.kind === 'invert').length % 2 === 1
 type Rect = { x: number; y: number; w: number; h: number }
 type Snapshot = ImageData
 
@@ -298,7 +354,6 @@ export default function ImageEditor({
     setLoadError(null)
     setCrop(null)
     setAdj({ b: 0, c: 0, s: 0 })
-    selRef.current = null
     setPoly(null)
     setSaveName(`${item.name.slice(0, item.name.length - item.ext.length)}_edit`)
     const img = new Image()
@@ -316,6 +371,11 @@ export default function ImageEditor({
       setSize({ w: c.width, h: c.height })
       setResizeW(c.width)
       setResizeH(c.height)
+      // Keep the selection across images; rebuild it when the size differs (scaled proportionally).
+      const cur = selRef.current
+      if (cur && (cur.mask.width !== c.width || cur.mask.height !== c.height)) {
+        setSel({ ...cur, mask: buildMask(cur.steps, cur.base, c.width, c.height, prefsRef.current.selAA) })
+      }
       setLoading(false)
     }
     img.onerror = () => !cancelled && (setLoadError('이미지를 불러오지 못했습니다.'), setLoading(false))
@@ -425,61 +485,38 @@ export default function ImageEditor({
   }
 
   // ---- selection ------------------------------------------------------------------
-  const finishPoly = (pts: Pt[]) => {
-    setPoly(null)
-    if (pts.length < 3) return
+  /** Add a closed shape (image pixel coordinates) to the selection with ``op``. */
+  const addShape = (pts: Pt[], op: SelOp) => {
     const c = canvasRef.current!
-    const tmp = makeCanvas(c.width, c.height)
-    const t = ctx2d(tmp)
-    t.fillStyle = '#fff'
-    t.beginPath()
-    pts.forEach(([x, y], i) => (i ? t.lineTo(x, y) : t.moveTo(x, y)))
-    t.closePath()
-    t.fill()
-    if (!prefsRef.current.selAA) {
-      // hard edge: a pixel is selected when at least half of it is inside the polygon
-      const img = t.getImageData(0, 0, tmp.width, tmp.height)
-      const d = img.data
-      for (let i = 3; i < d.length; i += 4) {
-        const on = d[i] >= 128
-        d[i - 3] = d[i - 2] = d[i - 1] = 255
-        d[i] = on ? 255 : 0
-      }
-      t.putImageData(img, 0, 0)
-    }
-    const op = polyOp.current
     const cur = selRef.current
+    const aa = prefsRef.current.selAA
     if (op === 'new' || !cur) {
       if (op === 'sub') return // nothing to subtract from
-      setSel({ mask: tmp, polys: [{ pts, op: 'new' }], inverted: false })
+      const base = { w: c.width, h: c.height }
+      const steps: SelStep[] = [{ kind: 'shape', pts, op: 'new' }]
+      setSel({ mask: buildMask(steps, base, c.width, c.height, aa), steps, base })
       return
     }
-    const m = ctx2d(cur.mask)
-    m.save()
-    m.globalCompositeOperation = op === 'add' ? 'source-over' : 'destination-out'
-    m.drawImage(tmp, 0, 0)
-    m.restore()
-    setSel({ ...cur, polys: [...cur.polys, { pts, op }] })
+    // store in the selection's base coordinates (it may come from an image of another size)
+    const k: Pt = [cur.base.w / c.width, cur.base.h / c.height]
+    const step: SelStep = { kind: 'shape', pts: pts.map(([x, y]) => [x * k[0], y * k[1]] as Pt), op }
+    applyStep(cur.mask, step, cur.base, aa)
+    setSel({ ...cur, steps: [...cur.steps, step] })
+  }
+  const finishPoly = (pts: Pt[]) => {
+    setPoly(null)
+    if (pts.length >= 3) addShape(pts, polyOp.current)
   }
   const selectAll = () => {
     const c = canvasRef.current!
-    const m = makeCanvas(c.width, c.height)
-    const mctx = ctx2d(m)
-    mctx.fillStyle = '#fff'
-    mctx.fillRect(0, 0, m.width, m.height)
-    const pts: Pt[] = [[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]]
-    setSel({ mask: m, polys: [{ pts, op: 'new' }], inverted: false })
+    addShape([[0, 0], [c.width, 0], [c.width, c.height], [0, c.height]], 'new')
   }
   const invertSel = () => {
     const cur = selRef.current
     if (!cur) return selectAll()
-    const m = makeCanvas(cur.mask.width, cur.mask.height)
-    const mctx = ctx2d(m)
-    mctx.fillStyle = '#fff'
-    mctx.fillRect(0, 0, m.width, m.height)
-    mctx.globalCompositeOperation = 'destination-out'
-    mctx.drawImage(cur.mask, 0, 0)
-    setSel({ mask: m, polys: cur.polys, inverted: !cur.inverted })
+    const step: SelStep = { kind: 'invert' }
+    applyStep(cur.mask, step, cur.base, prefsRef.current.selAA)
+    setSel({ ...cur, steps: [...cur.steps, step] })
   }
   const deleteSelected = () => {
     if (!selRef.current) return
@@ -556,6 +593,8 @@ export default function ImageEditor({
   } | null>(null)
   const lastPoint = useRef<[number, number] | null>(null)
   const cropDrag = useRef<{ id: number; start: [number, number] } | null>(null)
+  const rectDrag = useRef<{ id: number; start: Pt; op: SelOp } | null>(null)
+  const [rectSel, setRectSel] = useState<Rect | null>(null) // rectangle being dragged
 
   const toPixel = (e: { clientX: number; clientY: number }): [number, number] => {
     const c = canvasRef.current!
@@ -632,6 +671,14 @@ export default function ImageEditor({
       return
     }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+    if (tool === 'rect') {
+      const sx = Math.min(c.width, Math.max(0, Math.round(x)))
+      const sy = Math.min(c.height, Math.max(0, Math.round(y)))
+      rectDrag.current = { id: e.pointerId, start: [sx, sy], op: e.shiftKey ? 'add' : e.altKey ? 'sub' : selMode }
+      polyOp.current = rectDrag.current.op
+      setRectSel({ x: sx, y: sy, w: 0, h: 0 })
+      return
+    }
     if (tool === 'crop') {
       const cx = Math.min(c.width, Math.max(0, Math.round(x)))
       const cy = Math.min(c.height, Math.max(0, Math.round(y)))
@@ -655,6 +702,14 @@ export default function ImageEditor({
   const onPointerMove = (e: ReactPointerEvent) => {
     const [x, y] = toPixel(e)
     setCursor([x, y])
+    const rd = rectDrag.current
+    if (rd && rd.id === e.pointerId) {
+      const c = canvasRef.current!
+      const ex = Math.min(c.width, Math.max(0, Math.round(x)))
+      const ey = Math.min(c.height, Math.max(0, Math.round(y)))
+      setRectSel({ x: Math.min(rd.start[0], ex), y: Math.min(rd.start[1], ey), w: Math.abs(ex - rd.start[0]), h: Math.abs(ey - rd.start[1]) })
+      return
+    }
     const cd = cropDrag.current
     if (cd && cd.id === e.pointerId) {
       const c = canvasRef.current!
@@ -686,6 +741,16 @@ export default function ImageEditor({
   }
 
   const onPointerUp = (e: ReactPointerEvent) => {
+    const rd = rectDrag.current
+    if (rd && rd.id === e.pointerId) {
+      rectDrag.current = null
+      const r = rectSel
+      setRectSel(null)
+      if (r && r.w >= 1 && r.h >= 1) {
+        addShape([[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]], rd.op)
+      } else if (rd.op === 'new') setSel(null) // a plain click deselects
+      return
+    }
     const cd = cropDrag.current
     if (cd && cd.id === e.pointerId) {
       cropDrag.current = null
@@ -779,10 +844,16 @@ export default function ImageEditor({
   }
 
   // ---- save / navigation ----------------------------------------------------------
-  const save = async () => {
-    if (saving || loading || loadError) return
-    if (saveMode === 'new' && !saveName.trim()) return toast('새 파일 이름을 입력하세요.', 'error')
-    if (saveMode === 'overwrite' && !dirty) return toast('바뀐 내용이 없습니다.', 'info')
+  const save = async (): Promise<boolean> => {
+    if (saving || loading || loadError) return false
+    if (saveMode === 'new' && !saveName.trim()) {
+      toast('새 파일 이름을 입력하세요.', 'error')
+      return false
+    }
+    if (saveMode === 'overwrite' && !dirty) {
+      toast('바뀐 내용이 없습니다.', 'info')
+      return false
+    }
     setSaving(true)
     try {
       const blob = await new Promise<Blob>((res, rej) =>
@@ -798,11 +869,21 @@ export default function ImageEditor({
         'success',
       )
       onSaved()
+      return true
     } catch (e) {
       toast(errorText(e), 'error')
+      return false
     } finally {
       setSaving(false)
     }
+  }
+  const nextPath = items[index + 1]?.path
+  /** Save, then open the next image (the list may change after saving, so remember it first). */
+  const saveAndNext = async () => {
+    const target = nextPath
+    if (!target) return
+    if (saveMode === 'overwrite' && !dirty) return setPath(target) // nothing to save
+    if (await save()) setPath(target)
   }
 
   const leave = async (then: () => void) => {
@@ -834,7 +915,8 @@ export default function ImageEditor({
       redo()
     } else if (mod && k === 's') {
       e.preventDefault()
-      save()
+      if (e.shiftKey) saveAndNext()
+      else save()
     } else if (mod && k === 'a') {
       e.preventDefault()
       selectAll()
@@ -859,7 +941,8 @@ export default function ImageEditor({
     } else if (k === 'r' && reference) {
       const order: RefMode[] = ['under', 'over', 'off']
       setPrefs({ refMode: order[(order.indexOf(prefs.refMode) + 1) % order.length] })
-    } else if (k === 'l') setTool('lasso')
+    } else if (k === 'm') setTool('rect')
+    else if (k === 'l') setTool('lasso')
     else if (k === 'b') setTool('brush')
     else if (k === 'e') setTool('eraser')
     else if (k === 'g') setTool('fill')
@@ -908,6 +991,7 @@ export default function ImageEditor({
     ['eraser', '⌫ 지우개', 'E'],
     ['fill', '🪣 채우기', 'G'],
     ['picker', '💧 스포이드', 'I'],
+    ['rect', '▭ 사각형 선택', 'M'],
     ['lasso', '⬠ 다각형 선택', 'L'],
     ['crop', '✂ 자르기', 'C'],
     ['pan', '✋ 화면 이동', 'H · Space'],
@@ -975,17 +1059,26 @@ export default function ImageEditor({
                   />
                 )}
                 {sel && <canvas ref={dimRef} className="ie-overlay" style={{ width: size.w * fit, height: size.h * fit, imageRendering: scale >= 2 ? 'pixelated' : undefined }} />}
-                {(sel || poly) && (
+                {(sel || poly || rectSel) && (
                   <svg className="ie-sel" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
-                    {sel?.polys.map((pl, i) => {
-                      const pts = pl.pts.map((q) => q.join(',')).join(' ')
+                    {sel?.steps.map((st, i) => {
+                      if (st.kind !== 'shape') return null
+                      const kx = size.w / sel.base.w
+                      const ky = size.h / sel.base.h
+                      const pts = st.pts.map(([x, y]) => `${x * kx},${y * ky}`).join(' ')
                       return (
-                        <g key={i} className={pl.op === 'sub' ? 'sub' : ''}>
+                        <g key={i} className={st.op === 'sub' ? 'sub' : ''}>
                           <polygon points={pts} className="ants-bg" vectorEffect="non-scaling-stroke" />
                           <polygon points={pts} className="ants" vectorEffect="non-scaling-stroke" />
                         </g>
                       )
                     })}
+                    {rectSel && (
+                      <g className={polyOp.current === 'sub' ? 'sub' : ''}>
+                        <rect x={rectSel.x} y={rectSel.y} width={rectSel.w} height={rectSel.h} className="ants-bg" vectorEffect="non-scaling-stroke" />
+                        <rect x={rectSel.x} y={rectSel.y} width={rectSel.w} height={rectSel.h} className="ants" vectorEffect="non-scaling-stroke" />
+                      </g>
+                    )}
                     {poly && (
                       <g className={polyOp.current === 'sub' ? 'sub' : ''}>
                         {(() => {
@@ -1100,7 +1193,7 @@ export default function ImageEditor({
                 <span className="muted">투명도는 화면 표시용이며 저장되는 이미지에는 영향이 없습니다.</span>
               </div>
             )}
-            {(brushTool || tool === 'fill' || tool === 'picker' || tool === 'lasso') && (
+            {(brushTool || tool === 'fill' || tool === 'picker' || tool === 'lasso' || tool === 'rect') && (
               <div className="pe-group">
                 <div className="pe-label">색</div>
                 <div className="row small">
@@ -1174,7 +1267,7 @@ export default function ImageEditor({
                 다른 도구를 쓰는 중에도 Space 를 누른 채(또는 가운데 버튼으로) 드래그하면 이동합니다.
               </div>
             )}
-            {tool === 'lasso' && (
+            {(tool === 'lasso' || tool === 'rect') && (
               <div className="pe-group small">
                 <div className="row wrap">
                   {(
@@ -1193,15 +1286,23 @@ export default function ImageEditor({
                   <input type="checkbox" checked={prefs.selAA} onChange={(e) => setPrefs({ selAA: e.target.checked })} />
                   가장자리 부드럽게 (끄면 픽셀 단위 · 마스크용)
                 </label>
-                <span className="muted">
-                  클릭해서 꼭짓점 추가 → 첫 점 클릭·더블클릭·Enter 로 닫기. Backspace 마지막 점 취소, Esc 그리기 취소.
-                  {poly && <b> 꼭짓점 {poly.length}개</b>}
-                </span>
+                {tool === 'lasso' ? (
+                  <span className="muted">
+                    클릭해서 꼭짓점 추가 → 첫 점 클릭·더블클릭·Enter 로 닫기. Backspace 마지막 점 취소, Esc 그리기 취소.
+                    {poly && <b> 꼭짓점 {poly.length}개</b>}
+                  </span>
+                ) : (
+                  <span className="muted">
+                    드래그해서 사각형 영역을 선택합니다 (픽셀 경계에 맞춤). 그냥 클릭하면 선택 해제.
+                    {rectSel && rectSel.w > 0 && <b> {rectSel.w}×{rectSel.h}</b>}
+                  </span>
+                )}
+                <span className="muted">선택 영역은 다음/이전 이미지로 넘어가도 유지됩니다 (크기가 다르면 비율대로 맞춤).</span>
               </div>
             )}
             {sel && (
               <div className="pe-group small ie-selbox">
-                <div className="pe-label">선택 영역 {sel.inverted && <span className="muted">(반전됨)</span>}</div>
+                <div className="pe-label">선택 영역 {isInverted(sel) && <span className="muted">(반전됨)</span>}</div>
                 <span className="muted">브러시·지우개·채우기·색 보정·투명 채우기가 선택 영역 안에서만 적용됩니다.</span>
                 <div className="row wrap">
                   <button className="chip" onClick={invertSel} title="Ctrl+Shift+I">
@@ -1222,7 +1323,7 @@ export default function ImageEditor({
                 </div>
               </div>
             )}
-            {!sel && tool === 'lasso' && (
+            {!sel && (tool === 'lasso' || tool === 'rect') && (
               <div className="row wrap small">
                 <button className="chip" onClick={selectAll} title="Ctrl+A">
                   전체 선택
@@ -1352,11 +1453,25 @@ export default function ImageEditor({
               <span className="muted">
                 {item.ext.toUpperCase().slice(1)} 형식 그대로 저장합니다
                 {['.jpg', '.jpeg', '.bmp'].includes(item.ext) && ' (투명한 부분은 흰색이 됨)'}
-                {saveMode === 'new' && ' · 캡션도 복사'}. Ctrl+S
+                {saveMode === 'new' && ' · 캡션도 복사'}. Ctrl+S 저장 · Ctrl+Shift+S 저장 후 다음
               </span>
-              <button className="primary" onClick={save} disabled={saving || loading || !!loadError || (saveMode === 'overwrite' && !dirty)}>
-                {saving ? '저장 중…' : saveMode === 'new' ? '새 파일로 저장' : '저장'}
-              </button>
+              <div className="row">
+                <button
+                  className="primary grow"
+                  onClick={save}
+                  disabled={saving || loading || !!loadError || (saveMode === 'overwrite' && !dirty)}
+                >
+                  {saving ? '저장 중…' : saveMode === 'new' ? '새 파일로 저장' : '저장'}
+                </button>
+                <button
+                  className="primary grow"
+                  onClick={saveAndNext}
+                  disabled={saving || loading || !!loadError || !nextPath}
+                  title={nextPath ? `저장하고 다음 이미지(${nextPath})로 이동 · Ctrl+Shift+S` : '다음 이미지가 없습니다'}
+                >
+                  저장 후 다음 ›
+                </button>
+              </div>
             </div>
           </div>
         </div>

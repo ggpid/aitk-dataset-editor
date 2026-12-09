@@ -1906,3 +1906,11 @@ main > .spinner {
   width: 64px;
   flex-shrink: 0;
 }
+
+.ie-canvas-wrap.tool-rect {
+  cursor: crosshair;
+}
+.ie-sel rect {
+  fill: none;
+  stroke-width: 1px;
+}
