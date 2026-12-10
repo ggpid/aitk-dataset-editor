@@ -2018,3 +2018,16 @@ main > .spinner {
   top: 0;
   transform: none;
 }
+
+.ie-floating {
+  position: absolute;
+  z-index: 3;
+  outline: calc(1px / var(--zs, 1)) dashed #ffeb3b;
+  pointer-events: none;
+  cursor: move;
+}
+.ie-floatbox {
+  border: 1px solid #ffeb3b;
+  border-radius: 8px;
+  padding: 8px;
+}

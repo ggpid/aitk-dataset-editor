@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { api, fileUrl, type Item } from './api'
 import { errorText, isTopModal, Modal, useUi } from './ui'
 import { useZoom, ZoomBadge, ZoomPane } from './zoom'
@@ -70,6 +70,29 @@ function buildMask(steps: SelStep[], base: { w: number; h: number }, w: number, 
 }
 
 const isInverted = (sel: Sel) => sel.steps.filter((s) => s.kind === 'invert').length % 2 === 1
+
+/** Bounding box (x0,y0 inclusive; x1,y1 exclusive) of the non-transparent pixels of a mask. */
+function maskBBox(m: HTMLCanvasElement): Rect | null {
+  const d = ctx2d(m).getImageData(0, 0, m.width, m.height).data
+  let x0 = m.width
+  let y0 = m.height
+  let x1 = -1
+  let y1 = -1
+  for (let y = 0; y < m.height; y++) {
+    const row = y * m.width * 4
+    for (let x = 0; x < m.width; x++)
+      if (d[row + x * 4 + 3]) {
+        if (x < x0) x0 = x
+        if (x > x1) x1 = x
+        if (y < y0) y0 = y
+        if (y > y1) y1 = y
+      }
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }
+}
+const rectPts = (r: Rect): Pt[] => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]
+/** Pixels floating above the image after a paste, until applied (x,y = top-left in image px). */
+type Floating = { canvas: HTMLCanvasElement; x: number; y: number }
 type Rect = { x: number; y: number; w: number; h: number }
 type Snapshot = ImageData
 
@@ -347,11 +370,11 @@ export default function ImageEditor({
   const edgeDrag = useRef<{ id: number; edge: 'l' | 't' | 'r' | 'b' } | null>(null)
   /** Where edits may land: selection ∩ editable area (null = everywhere). Cached per state. */
   const maskCache = useRef<{ key: string; mask: HTMLCanvasElement | null }>({ key: '', mask: null })
-  const editMask = (): HTMLCanvasElement | null => {
+  const editMask = (withSel = true): HTMLCanvasElement | null => {
     const c = canvasRef.current
     if (!c) return null
-    const cur = selRef.current
-    const key = `${selRev}|${area.l},${area.t},${area.r},${area.b}|${c.width}x${c.height}`
+    const cur = withSel ? selRef.current : null
+    const key = `${withSel ? selRev : '-'}|${area.l},${area.t},${area.r},${area.b}|${c.width}x${c.height}`
     if (maskCache.current.key === key) return maskCache.current.mask
     let m: HTMLCanvasElement | null = cur?.mask ?? null
     if (!areaFull) {
@@ -372,6 +395,18 @@ export default function ImageEditor({
   const [poly, setPoly] = useState<Pt[] | null>(null)
   const polyOp = useRef<SelOp>('new')
   const [selMode, setSelMode] = useState<SelOp>('new')
+  const [rectDraft, setRectDraft] = useState<Rect>({ x: 0, y: 0, w: 64, h: 64 }) // px inputs without a selection
+  // copy / paste: the clipboard survives moving to another image; a paste floats until applied
+  const clipboard = useRef<Floating | null>(null)
+  const [, setClipRev] = useState(0)
+  const floatingRef = useRef<Floating | null>(null)
+  const [floating, setFloatingState] = useState<Floating | null>(null)
+  const setFloating = (f: Floating | null) => {
+    floatingRef.current = f
+    setFloatingState(f)
+  }
+  const floatDrag = useRef<{ id: number; sx: number; sy: number; ox: number; oy: number } | null>(null)
+  const floatCanvasRef = useRef<HTMLCanvasElement>(null)
   const dimRef = useRef<HTMLCanvasElement>(null)
 
   const adjPrevRef = useRef<HTMLCanvasElement>(null)
@@ -392,6 +427,7 @@ export default function ImageEditor({
     setCrop(null)
     setAdj({ b: 0, c: 0, s: 0 })
     setPoly(null)
+    setFloating(null)
     setSaveName(`${item.name.slice(0, item.name.length - item.ext.length)}_edit`)
     const img = new Image()
     img.onload = () => {
@@ -471,8 +507,11 @@ export default function ImageEditor({
     setCrop(null)
     bump()
   }
-  const undo = () => hIndex.current > 0 && restore(hIndex.current - 1)
-  const redo = () => hIndex.current < history.current.length - 1 && restore(hIndex.current + 1)
+  const undo = () => {
+    if (floatingRef.current) return setFloating(null) // first undo drops an unapplied paste
+    if (hIndex.current > 0) restore(hIndex.current - 1)
+  }
+  const redo = () => !floatingRef.current && hIndex.current < history.current.length - 1 && restore(hIndex.current + 1)
 
   /** Replace the whole canvas with ``out`` (used by crop / rotate / resize). */
   const replaceWith = (out: HTMLCanvasElement) => {
@@ -487,15 +526,16 @@ export default function ImageEditor({
     setCrop(null)
     setSel(null) // geometry changed
     setPoly(null)
+    setFloating(null)
     commit()
   }
 
   /** Write ``next`` (a full-size version of the image) into the canvas, but only inside the
    * selection when there is one (partial mask alpha blends old and new). */
-  const commitMasked = (next: HTMLCanvasElement) => {
+  const commitMasked = (next: HTMLCanvasElement, withSel = true) => {
     const c = canvasRef.current!
     const ctx = ctx2d(c)
-    const m = editMask()
+    const m = editMask(withSel)
     ctx.save()
     if (!m) {
       ctx.globalCompositeOperation = 'copy'
@@ -572,21 +612,138 @@ export default function ImageEditor({
   const cropToSel = () => {
     const m = selRef.current?.mask
     if (!m) return
-    const d = ctx2d(m).getImageData(0, 0, m.width, m.height).data
-    let x0 = m.width, y0 = m.height, x1 = -1, y1 = -1
-    for (let y = 0; y < m.height; y++)
-      for (let x = 0; x < m.width; x++)
-        if (d[(y * m.width + x) * 4 + 3]) {
-          if (x < x0) x0 = x
-          if (x > x1) x1 = x
-          if (y < y0) y0 = y
-          if (y > y1) y1 = y
-        }
-    if (x1 < 0) return toast('선택된 픽셀이 없습니다.', 'info')
-    const out = makeCanvas(x1 - x0 + 1, y1 - y0 + 1)
-    ctx2d(out).drawImage(canvasRef.current!, x0, y0, out.width, out.height, 0, 0, out.width, out.height)
+    const b = maskBBox(m)
+    if (!b) return toast('선택된 픽셀이 없습니다.', 'info')
+    const out = makeCanvas(b.w, b.h)
+    ctx2d(out).drawImage(canvasRef.current!, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h)
     replaceWith(out)
   }
+
+  /** Replace the selection with a rectangle given in image px (clamped to the image). */
+  const selectRect = (r: Rect) => {
+    const c = canvasRef.current!
+    const x = Math.min(c.width - 1, Math.max(0, Math.round(r.x)))
+    const y = Math.min(c.height - 1, Math.max(0, Math.round(r.y)))
+    const w = Math.min(c.width - x, Math.max(1, Math.round(r.w)))
+    const h = Math.min(c.height - y, Math.max(1, Math.round(r.h)))
+    addShape(rectPts({ x, y, w, h }), 'new')
+  }
+  /** Move the selection outline by (dx, dy) image px. */
+  const moveSel = (dx: number, dy: number) => {
+    const cur = selRef.current
+    if (!cur || (!dx && !dy)) return
+    const c = canvasRef.current!
+    const m = makeCanvas(cur.mask.width, cur.mask.height)
+    ctx2d(m).drawImage(cur.mask, dx, dy)
+    const kx = cur.base.w / c.width
+    const ky = cur.base.h / c.height
+    const steps = cur.steps.map((st) =>
+      st.kind === 'shape' ? { ...st, pts: st.pts.map(([x, y]) => [x + dx * kx, y + dy * ky] as Pt) } : st,
+    )
+    setSel({ mask: m, steps, base: cur.base })
+  }
+  /** Offset that centres a box of w×h inside the editable area (whole image when unrestricted). */
+  const centreOffset = (box: Rect, horizontal: boolean) => {
+    const c = canvasRef.current!
+    const a = areaPx(c.width, c.height)
+    return horizontal
+      ? Math.round(a.x0 + (a.x1 - a.x0 - box.w) / 2) - box.x
+      : Math.round(a.y0 + (a.y1 - a.y0 - box.h) / 2) - box.y
+  }
+  const centre = (horizontal: boolean) => {
+    const f = floatingRef.current
+    if (f) {
+      const d = centreOffset({ x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height }, horizontal)
+      return setFloating(horizontal ? { ...f, x: f.x + d } : { ...f, y: f.y + d })
+    }
+    const m = selRef.current?.mask
+    const b = m && maskBBox(m)
+    if (!b) return
+    const d = centreOffset(b, horizontal)
+    moveSel(horizontal ? d : 0, horizontal ? 0 : d)
+  }
+
+  /** Copy the selected pixels (or the whole image) into the editor clipboard. */
+  const copySel = (quiet = false) => {
+    const c = canvasRef.current!
+    const m = selRef.current?.mask
+    const b = m ? maskBBox(m) : { x: 0, y: 0, w: c.width, h: c.height }
+    if (!b) {
+      toast('선택된 픽셀이 없습니다.', 'info')
+      return false
+    }
+    const out = makeCanvas(b.w, b.h)
+    const o = ctx2d(out)
+    o.drawImage(c, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h)
+    if (m) {
+      o.globalCompositeOperation = 'destination-in'
+      o.drawImage(m, -b.x, -b.y)
+    }
+    clipboard.current = { canvas: out, x: b.x, y: b.y }
+    setClipRev((r) => r + 1)
+    if (!quiet) toast(`${b.w}×${b.h} 복사됨 — Ctrl+V 로 붙여넣기 (다른 이미지에도 가능)`, 'info')
+    return true
+  }
+  const cutSel = () => {
+    if (!copySel(true)) return
+    const c = canvasRef.current!
+    if (selRef.current) deleteSelected()
+    else commitMasked(makeCanvas(c.width, c.height))
+    toast('잘라냄 — Ctrl+V 로 붙여넣기', 'info')
+  }
+  /** Paste the clipboard as a floating layer at the place it was copied from (clamped). */
+  const paste = () => {
+    const clip = clipboard.current
+    if (!clip) return toast('복사한 내용이 없습니다. 먼저 Ctrl+C 로 복사하세요.', 'info')
+    if (floatingRef.current) commitFloating()
+    const c = canvasRef.current!
+    const x = Math.min(Math.max(0, clip.x), Math.max(0, c.width - clip.canvas.width))
+    const y = Math.min(Math.max(0, clip.y), Math.max(0, c.height - clip.canvas.height))
+    setFloating({ canvas: clip.canvas, x, y })
+  }
+  const copyAndFloat = () => {
+    if (copySel(true)) paste()
+  }
+  /** Draw the floating pixels into the image (only inside the editable area). */
+  const commitFloating = () => {
+    const f = floatingRef.current
+    if (!f) return
+    const next = copyOfCanvas()
+    ctx2d(next).drawImage(f.canvas, f.x, f.y)
+    setFloating(null)
+    commitMasked(next, false)
+  }
+
+  // Show the floating pixels.
+  useEffect(() => {
+    const el = floatCanvasRef.current
+    if (!el || !floating) return
+    el.width = floating.canvas.width
+    el.height = floating.canvas.height
+    const fctx = ctx2d(el)
+    fctx.clearRect(0, 0, el.width, el.height)
+    fctx.drawImage(floating.canvas, 0, 0)
+  }, [floating?.canvas]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Selection box for the px inputs: the rectangle itself, or the bounding box of any other shape.
+  const selBox = useMemo(() => {
+    const cur = selRef.current
+    if (!cur || !size.w) return null
+    const st = cur.steps.length === 1 ? cur.steps[0] : null
+    if (st && st.kind === 'shape' && st.pts.length === 4) {
+      const xs = [...new Set(st.pts.map((q) => q[0]))]
+      const ys = [...new Set(st.pts.map((q) => q[1]))]
+      if (xs.length === 2 && ys.length === 2) {
+        const kx = size.w / cur.base.w
+        const ky = size.h / cur.base.h
+        const x0 = Math.round(Math.min(...xs) * kx)
+        const y0 = Math.round(Math.min(...ys) * ky)
+        return { rect: { x: x0, y: y0, w: Math.round(Math.max(...xs) * kx) - x0, h: Math.round(Math.max(...ys) * ky) - y0 }, exact: true }
+      }
+    }
+    const b = maskBBox(cur.mask)
+    return b ? { rect: b, exact: false } : null
+  }, [selRev, size.w, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Dim everything outside the selection.
   useEffect(() => {
@@ -673,6 +830,13 @@ export default function ImageEditor({
     const c = canvasRef.current!
     const [x, y] = toPixel(e)
     const p = prefsRef.current
+    const f = floatingRef.current
+    if (f) {
+      // while a paste floats, dragging anywhere moves it
+      ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+      floatDrag.current = { id: e.pointerId, sx: x, sy: y, ox: f.x, oy: f.y }
+      return
+    }
     if (tool === 'picker') {
       const px = Math.min(c.width - 1, Math.max(0, Math.floor(x)))
       const py = Math.min(c.height - 1, Math.max(0, Math.floor(y)))
@@ -739,6 +903,11 @@ export default function ImageEditor({
   const onPointerMove = (e: ReactPointerEvent) => {
     const [x, y] = toPixel(e)
     setCursor([x, y])
+    const fd = floatDrag.current
+    if (fd && fd.id === e.pointerId && floatingRef.current) {
+      setFloating({ ...floatingRef.current, x: Math.round(fd.ox + x - fd.sx), y: Math.round(fd.oy + y - fd.sy) })
+      return
+    }
     const rd = rectDrag.current
     if (rd && rd.id === e.pointerId) {
       const c = canvasRef.current!
@@ -778,6 +947,10 @@ export default function ImageEditor({
   }
 
   const onPointerUp = (e: ReactPointerEvent) => {
+    if (floatDrag.current?.id === e.pointerId) {
+      floatDrag.current = null
+      return
+    }
     const rd = rectDrag.current
     if (rd && rd.id === e.pointerId) {
       rectDrag.current = null
@@ -887,7 +1060,9 @@ export default function ImageEditor({
       toast('새 파일 이름을 입력하세요.', 'error')
       return false
     }
-    if (saveMode === 'overwrite' && !dirty) {
+    const applied = !!floatingRef.current
+    if (applied) commitFloating() // save what is shown
+    if (saveMode === 'overwrite' && !dirty && !applied) {
       toast('바뀐 내용이 없습니다.', 'info')
       return false
     }
@@ -919,7 +1094,7 @@ export default function ImageEditor({
   const saveAndNext = async () => {
     const target = nextPath
     if (!target) return
-    if (saveMode === 'overwrite' && !dirty) return setPath(target) // nothing to save
+    if (saveMode === 'overwrite' && !dirty && !floatingRef.current) return setPath(target) // nothing to save
     if (await save()) setPath(target)
   }
 
@@ -934,6 +1109,7 @@ export default function ImageEditor({
   }
   const close = () => {
     if (poly) return setPoly(null) // Esc cancels the polygon being drawn first
+    if (floatingRef.current) return setFloating(null) // ...or an unapplied paste
     leave(() => onClose(item.path))
   }
 
@@ -954,6 +1130,15 @@ export default function ImageEditor({
       e.preventDefault()
       if (e.shiftKey) saveAndNext()
       else save()
+    } else if (mod && k === 'c') {
+      e.preventDefault()
+      copySel()
+    } else if (mod && k === 'x') {
+      e.preventDefault()
+      cutSel()
+    } else if (mod && k === 'v') {
+      e.preventDefault()
+      paste()
     } else if (mod && k === 'a') {
       e.preventDefault()
       selectAll()
@@ -966,6 +1151,16 @@ export default function ImageEditor({
       invertSel()
     } else if (mod) {
       return
+    } else if (floatingRef.current && e.key === 'Enter') {
+      e.preventDefault()
+      commitFloating()
+    } else if (floatingRef.current && e.key.startsWith('Arrow')) {
+      e.preventDefault()
+      const f = floatingRef.current
+      const st = e.shiftKey ? 10 : 1
+      const dx = e.key === 'ArrowLeft' ? -st : e.key === 'ArrowRight' ? st : 0
+      const dy = e.key === 'ArrowUp' ? -st : e.key === 'ArrowDown' ? st : 0
+      setFloating({ ...f, x: f.x + dx, y: f.y + dy })
     } else if (e.key === 'Enter' && poly) {
       e.preventDefault()
       finishPoly(poly)
@@ -1132,6 +1327,19 @@ export default function ImageEditor({
                       </g>
                     )}
                   </svg>
+                )}
+                {floating && (
+                  <canvas
+                    ref={floatCanvasRef}
+                    className="ie-floating"
+                    style={{
+                      left: pct(floating.x, size.w),
+                      top: pct(floating.y, size.h),
+                      width: pct(floating.canvas.width, size.w),
+                      height: pct(floating.canvas.height, size.h),
+                      imageRendering: scale >= 2 ? 'pixelated' : undefined,
+                    }}
+                  />
                 )}
                 {!areaFull && (
                   <>
@@ -1400,6 +1608,65 @@ export default function ImageEditor({
                 <span className="muted">선택 영역은 다음/이전 이미지로 넘어가도 유지됩니다 (크기가 다르면 비율대로 맞춤).</span>
               </div>
             )}
+
+            {floating && (
+              <div className="pe-group small ie-floatbox">
+                <div className="pe-label">붙여넣은 이미지 ({floating.canvas.width}×{floating.canvas.height})</div>
+                <div className="ie-area-grid">
+                  <label>
+                    X <input type="number" value={floating.x} onChange={(e) => Number.isFinite(+e.target.value) && setFloating({ ...floating, x: Math.round(+e.target.value) })} />
+                  </label>
+                  <label>
+                    Y <input type="number" value={floating.y} onChange={(e) => Number.isFinite(+e.target.value) && setFloating({ ...floating, y: Math.round(+e.target.value) })} />
+                  </label>
+                </div>
+                <div className="row wrap">
+                  <button className="chip" onClick={() => centre(true)}>⇔ 가로 가운데</button>
+                  <button className="chip" onClick={() => centre(false)}>⇕ 세로 가운데</button>
+                </div>
+                <div className="row wrap">
+                  <button className="primary" onClick={commitFloating}>확정 (Enter)</button>
+                  <button onClick={() => setFloating(null)}>취소 (Esc)</button>
+                </div>
+                <span className="muted">드래그 또는 방향키(Shift: 10px)로 옮긴 뒤 확정하세요. 편집 가능 영역 밖은 반영되지 않습니다. 저장하면 자동으로 확정됩니다.</span>
+              </div>
+            )}
+            {!floating && (sel || tool === 'rect') && (() => {
+              const r = selBox?.rect ?? rectDraft
+              const setField = (k: keyof Rect, v: number) => {
+                if (!Number.isFinite(v)) return
+                const next = { ...r, [k]: v }
+                if (sel) selectRect(next)
+                else setRectDraft(next)
+              }
+              return (
+                <div className="pe-group small">
+                  <div className="pe-label">사각형 선택 (px)</div>
+                  <div className="ie-area-grid">
+                    <label>
+                      X <input type="number" min={0} value={r.x} onChange={(e) => setField('x', +e.target.value)} />
+                    </label>
+                    <label>
+                      Y <input type="number" min={0} value={r.y} onChange={(e) => setField('y', +e.target.value)} />
+                    </label>
+                    <label>
+                      너비 <input type="number" min={1} value={r.w} onChange={(e) => setField('w', +e.target.value)} />
+                    </label>
+                    <label>
+                      높이 <input type="number" min={1} value={r.h} onChange={(e) => setField('h', +e.target.value)} />
+                    </label>
+                  </div>
+                  {!sel && (
+                    <div className="row">
+                      <button className="chip" onClick={() => selectRect(rectDraft)}>
+                        이 값으로 선택
+                      </button>
+                    </div>
+                  )}
+                  {sel && selBox && !selBox.exact && <span className="muted">사각형이 아닌 선택은 둘러싼 범위를 보여주며, 값을 바꾸면 사각형 선택으로 바뀝니다.</span>}
+                </div>
+              )
+            })()}
             {sel && (
               <div className="pe-group small ie-selbox">
                 <div className="pe-label">선택 영역 {isInverted(sel) && <span className="muted">(반전됨)</span>}</div>
@@ -1421,6 +1688,32 @@ export default function ImageEditor({
                     선택 범위로 자르기
                   </button>
                 </div>
+                <div className="row wrap">
+                  <button className="chip" onClick={() => centre(true)} title="선택 영역을 편집 가능 영역(없으면 캔버스)의 가로 가운데로">
+                    ⇔ 가로 가운데
+                  </button>
+                  <button className="chip" onClick={() => centre(false)} title="선택 영역을 편집 가능 영역(없으면 캔버스)의 세로 가운데로">
+                    ⇕ 세로 가운데
+                  </button>
+                </div>
+                <div className="row wrap">
+                  <button className="chip" onClick={() => copySel()} title="Ctrl+C">
+                    복사
+                  </button>
+                  <button className="chip" onClick={cutSel} title="Ctrl+X">
+                    잘라내기
+                  </button>
+                  <button className="chip" onClick={copyAndFloat} title="복사해서 바로 띄운 뒤 드래그로 옮기기">
+                    복사해서 이동
+                  </button>
+                </div>
+              </div>
+            )}
+            {!floating && clipboard.current && (
+              <div className="row wrap small">
+                <button className="chip" onClick={paste} title="Ctrl+V">
+                  📋 붙여넣기 ({clipboard.current.canvas.width}×{clipboard.current.canvas.height})
+                </button>
               </div>
             )}
             {!sel && (tool === 'lasso' || tool === 'rect') && (
@@ -1619,7 +1912,7 @@ export default function ImageEditor({
                 <button
                   className="primary grow"
                   onClick={save}
-                  disabled={saving || loading || !!loadError || (saveMode === 'overwrite' && !dirty)}
+                  disabled={saving || loading || !!loadError || (saveMode === 'overwrite' && !dirty && !floating)}
                 >
                   {saving ? '저장 중…' : saveMode === 'new' ? '새 파일로 저장' : '저장'}
                 </button>
