@@ -336,7 +336,7 @@ export default function ImageEditor({
   // Editable area: a rectangle (fractions of the image, so it stays put across images)
   // outside which edits have no effect. Set by dragging the canvas edges.
   const [area, setArea] = useState({ l: 0, t: 0, r: 1, b: 1 })
-  const [areaLocked, setAreaLocked] = useState(false)
+  const [areaEditing, setAreaEditing] = useState(false) // edges can be changed only while this is on
   const areaFull = area.l <= 0 && area.t <= 0 && area.r >= 1 && area.b >= 1
   const areaPx = (w: number, h: number) => ({
     x0: Math.round(area.l * w),
@@ -978,7 +978,8 @@ export default function ImageEditor({
     } else if (k === 'r' && reference) {
       const order: RefMode[] = ['under', 'over', 'off']
       setPrefs({ refMode: order[(order.indexOf(prefs.refMode) + 1) % order.length] })
-    } else if (k === 'm') setTool('rect')
+    } else if (k === 'a') setAreaEditing((v) => !v)
+    else if (k === 'm') setTool('rect')
     else if (k === 'l') setTool('lasso')
     else if (k === 'b') setTool('brush')
     else if (k === 'e') setTool('eraser')
@@ -1144,7 +1145,7 @@ export default function ImageEditor({
                     />
                   </>
                 )}
-                {!loading && !areaLocked && tool !== 'pan' &&
+                {!loading && areaEditing && tool !== 'pan' &&
                   (['l', 'r', 't', 'b'] as const).map((edge) => {
                     const vertical = edge === 'l' || edge === 'r'
                     return (
@@ -1446,8 +1447,17 @@ export default function ImageEditor({
               </div>
             )}
 
-            <div className={`pe-group small ${areaFull ? '' : 'ie-areabox'}`}>
-              <div className="pe-label">편집 가능 영역</div>
+            <div className={`pe-group small ${areaFull && !areaEditing ? '' : 'ie-areabox'}`}>
+              <div className="row between">
+                <div className="pe-label">편집 가능 영역</div>
+                <button
+                  className={`chip ${areaEditing ? 'active' : ''}`}
+                  onClick={() => setAreaEditing((v) => !v)}
+                  title="켜야 캔버스 가장자리를 드래그해서 영역을 바꿀 수 있습니다 (단축키 A)"
+                >
+                  {areaEditing ? '✓ 영역 조절 끝내기' : '영역 조절 켜기'}
+                </button>
+              </div>
               {(() => {
                 const r = areaPx(size.w, size.h)
                 const setPx = (edge: 'l' | 't' | 'r' | 'b', v: number) => {
@@ -1464,16 +1474,16 @@ export default function ImageEditor({
                   <>
                     <div className="ie-area-grid">
                       <label>
-                        왼쪽 <input type="number" value={r.x0} onChange={(e) => setPx('l', +e.target.value)} />
+                        왼쪽 <input type="number" value={r.x0} disabled={!areaEditing} onChange={(e) => setPx('l', +e.target.value)} />
                       </label>
                       <label>
-                        오른쪽 <input type="number" value={r.x1} onChange={(e) => setPx('r', +e.target.value)} />
+                        오른쪽 <input type="number" value={r.x1} disabled={!areaEditing} onChange={(e) => setPx('r', +e.target.value)} />
                       </label>
                       <label>
-                        위 <input type="number" value={r.y0} onChange={(e) => setPx('t', +e.target.value)} />
+                        위 <input type="number" value={r.y0} disabled={!areaEditing} onChange={(e) => setPx('t', +e.target.value)} />
                       </label>
                       <label>
-                        아래 <input type="number" value={r.y1} onChange={(e) => setPx('b', +e.target.value)} />
+                        아래 <input type="number" value={r.y1} disabled={!areaEditing} onChange={(e) => setPx('b', +e.target.value)} />
                       </label>
                     </div>
                     <div className="row wrap">
@@ -1481,16 +1491,15 @@ export default function ImageEditor({
                         {r.x1 - r.x0}×{r.y1 - r.y0}
                         {areaFull && ' (전체)'}
                       </span>
-                      <button className="chip" onClick={() => setArea({ l: 0, t: 0, r: 1, b: 1 })} disabled={areaFull}>
+                      <button className="chip" onClick={() => setArea({ l: 0, t: 0, r: 1, b: 1 })} disabled={areaFull || !areaEditing}>
                         전체로
                       </button>
-                      <label className="check">
-                        <input type="checkbox" checked={areaLocked} onChange={(e) => setAreaLocked(e.target.checked)} />
-                        가장자리 드래그 잠금
-                      </label>
                     </div>
                     <span className="muted">
-                      캔버스의 왼쪽·오른쪽·위·아래 가장자리 선을 드래그해서 줄이면 그 안에서만 편집이 반영됩니다. 다음 이미지로 넘어가도 유지되며
+                      {areaEditing
+                        ? '캔버스의 왼쪽·오른쪽·위·아래 가장자리 선을 드래그(또는 px 입력)해서 영역을 정한 뒤 "영역 조절 끝내기"를 누르세요. '
+                        : '"영역 조절 켜기"를 눌러야 영역을 바꿀 수 있습니다. '}
+                      영역 안에서만 편집이 반영되고 다음 이미지로 넘어가도 유지되며
                       (크기가 다르면 비율대로), 회전·크기 변경·자르기는 이미지 전체에 적용됩니다.
                     </span>
                   </>
