@@ -1914,3 +1914,76 @@ main > .spinner {
   fill: none;
   stroke-width: 1px;
 }
+
+.ie-area-dim {
+  position: absolute;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: 3;
+}
+.ie-area-box {
+  position: absolute;
+  outline: calc(1px / var(--zs, 1)) solid #4fc3f7;
+  pointer-events: none;
+  z-index: 3;
+}
+.ie-edge {
+  position: absolute;
+  z-index: 4;
+}
+.ie-edge.v {
+  width: calc(10px / var(--zs, 1));
+  transform: translateX(-50%);
+  cursor: ew-resize;
+}
+.ie-edge.h {
+  height: calc(10px / var(--zs, 1));
+  transform: translateY(-50%);
+  cursor: ns-resize;
+}
+.ie-edge::after {
+  content: '';
+  position: absolute;
+  background: #4fc3f7;
+  opacity: 0.9;
+}
+.ie-edge.full::after {
+  opacity: 0.35;
+}
+.ie-edge:hover::after {
+  opacity: 1;
+  box-shadow: 0 0 0 calc(1px / var(--zs, 1)) #000;
+}
+.ie-edge.v::after {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: calc(2px / var(--zs, 1));
+  transform: translateX(-50%);
+}
+.ie-edge.h::after {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: calc(2px / var(--zs, 1));
+  transform: translateY(-50%);
+}
+.ie-areabox {
+  border: 1px solid #4fc3f7;
+  border-radius: 8px;
+  padding: 8px;
+}
+.ie-area-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+}
+.ie-area-grid label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ie-side .ie-area-grid input[type='number'] {
+  width: 72px;
+}

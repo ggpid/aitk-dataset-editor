@@ -333,10 +333,47 @@ export default function ImageEditor({
     setSelRev((r) => r + 1)
   }
   const sel = selRef.current
+  // Editable area: a rectangle (fractions of the image, so it stays put across images)
+  // outside which edits have no effect. Set by dragging the canvas edges.
+  const [area, setArea] = useState({ l: 0, t: 0, r: 1, b: 1 })
+  const [areaLocked, setAreaLocked] = useState(false)
+  const areaFull = area.l <= 0 && area.t <= 0 && area.r >= 1 && area.b >= 1
+  const areaPx = (w: number, h: number) => ({
+    x0: Math.round(area.l * w),
+    y0: Math.round(area.t * h),
+    x1: Math.round(area.r * w),
+    y1: Math.round(area.b * h),
+  })
+  const edgeDrag = useRef<{ id: number; edge: 'l' | 't' | 'r' | 'b' } | null>(null)
+  /** Where edits may land: selection ∩ editable area (null = everywhere). Cached per state. */
+  const maskCache = useRef<{ key: string; mask: HTMLCanvasElement | null }>({ key: '', mask: null })
+  const editMask = (): HTMLCanvasElement | null => {
+    const c = canvasRef.current
+    if (!c) return null
+    const cur = selRef.current
+    const key = `${selRev}|${area.l},${area.t},${area.r},${area.b}|${c.width}x${c.height}`
+    if (maskCache.current.key === key) return maskCache.current.mask
+    let m: HTMLCanvasElement | null = cur?.mask ?? null
+    if (!areaFull) {
+      const r = areaPx(c.width, c.height)
+      m = makeCanvas(c.width, c.height)
+      const mctx = ctx2d(m)
+      mctx.fillStyle = '#fff'
+      if (cur) {
+        mctx.drawImage(cur.mask, 0, 0)
+        mctx.globalCompositeOperation = 'destination-in'
+      }
+      mctx.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0)
+    }
+    maskCache.current = { key, mask: m }
+    return m
+  }
+  const hasMask = !!sel || !areaFull
   const [poly, setPoly] = useState<Pt[] | null>(null)
   const polyOp = useRef<SelOp>('new')
   const [selMode, setSelMode] = useState<SelOp>('new')
   const dimRef = useRef<HTMLCanvasElement>(null)
+
   const adjPrevRef = useRef<HTMLCanvasElement>(null)
 
   const zoom = useZoom(item?.path, tool === 'pan', tool === 'pan')
@@ -458,7 +495,7 @@ export default function ImageEditor({
   const commitMasked = (next: HTMLCanvasElement) => {
     const c = canvasRef.current!
     const ctx = ctx2d(c)
-    const m = selRef.current?.mask
+    const m = editMask()
     ctx.save()
     if (!m) {
       ctx.globalCompositeOperation = 'copy'
@@ -570,7 +607,7 @@ export default function ImageEditor({
   const adjActive = !!(adj.b || adj.c || adj.s)
   useEffect(() => {
     const pv = adjPrevRef.current
-    const m = selRef.current?.mask
+    const m = editMask()
     if (!pv || !m || !adjActive) return
     const c = canvasRef.current!
     pv.width = c.width
@@ -580,7 +617,7 @@ export default function ImageEditor({
     p.globalCompositeOperation = 'destination-in'
     p.drawImage(m, 0, 0)
     p.globalCompositeOperation = 'source-over'
-  }, [adjActive, selRev, rev])
+  }, [adjActive, selRev, rev, area]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- painting -----------------------------------------------------------
   const stroke = useRef<{
@@ -615,7 +652,7 @@ export default function ImageEditor({
     ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over'
     ctx.globalAlpha = p.opacity / 100
     let layer = s.layer
-    const m = selRef.current?.mask
+    const m = editMask()
     if (m && s.masked) {
       const k = ctx2d(s.masked)
       k.globalCompositeOperation = 'copy'
@@ -695,7 +732,7 @@ export default function ImageEditor({
     const start: [number, number] = e.shiftKey && lastPoint.current ? lastPoint.current : [x, y]
     if (e.shiftKey && lastPoint.current) strokeLine(lctx, start, [x, y], p.size, p.hard)
     else stamp(lctx, x, y, p.size, p.hard)
-    stroke.current = { id: e.pointerId, base, layer, masked: selRef.current ? makeCanvas(c.width, c.height) : null, last: [x, y], raf: 0 }
+    stroke.current = { id: e.pointerId, base, layer, masked: editMask() ? makeCanvas(c.width, c.height) : null, last: [x, y], raf: 0 }
     schedule()
   }
 
@@ -983,7 +1020,7 @@ export default function ImageEditor({
     />
   )
   const pct = (v: number, of: number) => `${(v / of) * 100}%`
-  const filter = !sel && adj.b || adj.c || adj.s ? `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})` : undefined
+  const filter = !hasMask && (adj.b || adj.c || adj.s) ? `brightness(${1 + adj.b / 100}) contrast(${1 + adj.c / 100}) saturate(${1 + adj.s / 100})` : undefined
   const brushTool = tool === 'brush' || tool === 'eraser'
 
   const tools: [Tool, string, string][] = [
@@ -1051,7 +1088,7 @@ export default function ImageEditor({
                     visibility: loading ? 'hidden' : undefined,
                   }}
                 />
-                {sel && adjActive && (
+                {hasMask && adjActive && (
                   <canvas
                     ref={adjPrevRef}
                     className="ie-overlay"
@@ -1095,6 +1132,60 @@ export default function ImageEditor({
                     )}
                   </svg>
                 )}
+                {!areaFull && (
+                  <>
+                    <div className="ie-area-dim" style={{ left: 0, top: 0, width: '100%', height: pct(area.t, 1) }} />
+                    <div className="ie-area-dim" style={{ left: 0, top: pct(area.b, 1), width: '100%', bottom: 0 }} />
+                    <div className="ie-area-dim" style={{ left: 0, top: pct(area.t, 1), width: pct(area.l, 1), height: pct(area.b - area.t, 1) }} />
+                    <div className="ie-area-dim" style={{ left: pct(area.r, 1), top: pct(area.t, 1), right: 0, height: pct(area.b - area.t, 1) }} />
+                    <div
+                      className="ie-area-box"
+                      style={{ left: pct(area.l, 1), top: pct(area.t, 1), width: pct(area.r - area.l, 1), height: pct(area.b - area.t, 1) }}
+                    />
+                  </>
+                )}
+                {!loading && !areaLocked && tool !== 'pan' &&
+                  (['l', 'r', 't', 'b'] as const).map((edge) => {
+                    const vertical = edge === 'l' || edge === 'r'
+                    return (
+                      <div
+                        key={edge}
+                        className={`ie-edge ${vertical ? 'v' : 'h'} ${areaFull ? 'full' : ''}`}
+                        style={
+                          vertical
+                            ? { left: pct(area[edge], 1), top: pct(area.t, 1), height: pct(area.b - area.t, 1) }
+                            : { top: pct(area[edge], 1), left: pct(area.l, 1), width: pct(area.r - area.l, 1) }
+                        }
+                        title="드래그해서 편집 가능 영역 조절"
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || zoom.spaceHeld()) return
+                          e.stopPropagation()
+                          e.preventDefault()
+                          ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+                          edgeDrag.current = { id: e.pointerId, edge }
+                        }}
+                        onPointerMove={(e) => {
+                          const d = edgeDrag.current
+                          if (!d || d.id !== e.pointerId) return
+                          e.stopPropagation()
+                          const [x, y] = toPixel(e)
+                          const w = size.w
+                          const h = size.h
+                          setArea((a) => {
+                            const px = Math.round(vertical ? x : y)
+                            const len = vertical ? w : h
+                            const lo = d.edge === 'l' || d.edge === 't' ? 0 : Math.round((vertical ? a.l : a.t) * len) + 1
+                            const hi = d.edge === 'l' || d.edge === 't' ? Math.round((vertical ? a.r : a.b) * len) - 1 : len
+                            return { ...a, [d.edge]: Math.min(hi, Math.max(lo, px)) / len }
+                          })
+                        }}
+                        onPointerUp={(e) => {
+                          if (edgeDrag.current?.id === e.pointerId) edgeDrag.current = null
+                        }}
+                        onPointerCancel={() => (edgeDrag.current = null)}
+                      />
+                    )
+                  })}
                 {crop && crop.w > 0 && crop.h > 0 && (
                   <div
                     className="ie-crop"
@@ -1346,6 +1437,58 @@ export default function ImageEditor({
                 )}
               </div>
             )}
+
+            <div className={`pe-group small ${areaFull ? '' : 'ie-areabox'}`}>
+              <div className="pe-label">편집 가능 영역</div>
+              {(() => {
+                const r = areaPx(size.w, size.h)
+                const setPx = (edge: 'l' | 't' | 'r' | 'b', v: number) => {
+                  const len = edge === 'l' || edge === 'r' ? size.w : size.h
+                  if (!len || !Number.isFinite(v)) return
+                  setArea((a) => {
+                    const cur = { l: a.l * size.w, t: a.t * size.h, r: a.r * size.w, b: a.b * size.h }
+                    const lo = edge === 'l' || edge === 't' ? 0 : (edge === 'r' ? cur.l : cur.t) + 1
+                    const hi = edge === 'l' || edge === 't' ? (edge === 'l' ? cur.r : cur.b) - 1 : len
+                    return { ...a, [edge]: Math.min(hi, Math.max(lo, Math.round(v))) / len }
+                  })
+                }
+                return (
+                  <>
+                    <div className="ie-area-grid">
+                      <label>
+                        왼쪽 <input type="number" value={r.x0} onChange={(e) => setPx('l', +e.target.value)} />
+                      </label>
+                      <label>
+                        오른쪽 <input type="number" value={r.x1} onChange={(e) => setPx('r', +e.target.value)} />
+                      </label>
+                      <label>
+                        위 <input type="number" value={r.y0} onChange={(e) => setPx('t', +e.target.value)} />
+                      </label>
+                      <label>
+                        아래 <input type="number" value={r.y1} onChange={(e) => setPx('b', +e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="row wrap">
+                      <span className="muted">
+                        {r.x1 - r.x0}×{r.y1 - r.y0}
+                        {areaFull && ' (전체)'}
+                      </span>
+                      <button className="chip" onClick={() => setArea({ l: 0, t: 0, r: 1, b: 1 })} disabled={areaFull}>
+                        전체로
+                      </button>
+                      <label className="check">
+                        <input type="checkbox" checked={areaLocked} onChange={(e) => setAreaLocked(e.target.checked)} />
+                        가장자리 드래그 잠금
+                      </label>
+                    </div>
+                    <span className="muted">
+                      캔버스의 왼쪽·오른쪽·위·아래 가장자리 선을 드래그해서 줄이면 그 안에서만 편집이 반영됩니다. 다음 이미지로 넘어가도 유지되며
+                      (크기가 다르면 비율대로), 회전·크기 변경·자르기는 이미지 전체에 적용됩니다.
+                    </span>
+                  </>
+                )
+              })()}
+            </div>
 
             <div className="pe-group">
               <div className="pe-label">회전·반전</div>
