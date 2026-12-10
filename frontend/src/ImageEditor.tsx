@@ -360,7 +360,9 @@ export default function ImageEditor({
   // outside which edits have no effect. Set by dragging the canvas edges.
   const [area, setArea] = useState({ l: 0, t: 0, r: 1, b: 1 })
   const [areaEditing, setAreaEditing] = useState(false) // edges can be changed only while this is on
+  const [areaInverted, setAreaInverted] = useState(false) // edit only OUTSIDE the rectangle
   const areaFull = area.l <= 0 && area.t <= 0 && area.r >= 1 && area.b >= 1
+  const areaInv = areaInverted && !areaFull // inverting the whole image would leave nothing
   const areaPx = (w: number, h: number) => ({
     x0: Math.round(area.l * w),
     y0: Math.round(area.t * h),
@@ -374,7 +376,7 @@ export default function ImageEditor({
     const c = canvasRef.current
     if (!c) return null
     const cur = withSel ? selRef.current : null
-    const key = `${withSel ? selRev : '-'}|${area.l},${area.t},${area.r},${area.b}|${c.width}x${c.height}`
+    const key = `${withSel ? selRev : '-'}|${area.l},${area.t},${area.r},${area.b}|${areaInv}|${c.width}x${c.height}`
     if (maskCache.current.key === key) return maskCache.current.mask
     let m: HTMLCanvasElement | null = cur?.mask ?? null
     if (!areaFull) {
@@ -382,11 +384,21 @@ export default function ImageEditor({
       m = makeCanvas(c.width, c.height)
       const mctx = ctx2d(m)
       mctx.fillStyle = '#fff'
-      if (cur) {
-        mctx.drawImage(cur.mask, 0, 0)
-        mctx.globalCompositeOperation = 'destination-in'
+      if (areaInv) {
+        // everything except the rectangle
+        mctx.fillRect(0, 0, m.width, m.height)
+        mctx.clearRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0)
+        if (cur) {
+          mctx.globalCompositeOperation = 'destination-in'
+          mctx.drawImage(cur.mask, 0, 0)
+        }
+      } else {
+        if (cur) {
+          mctx.drawImage(cur.mask, 0, 0)
+          mctx.globalCompositeOperation = 'destination-in'
+        }
+        mctx.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0)
       }
-      mctx.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0)
     }
     maskCache.current = { key, mask: m }
     return m
@@ -645,7 +657,7 @@ export default function ImageEditor({
   /** Offset that centres a box of w×h inside the editable area (whole image when unrestricted). */
   const centreOffset = (box: Rect, horizontal: boolean) => {
     const c = canvasRef.current!
-    const a = areaPx(c.width, c.height)
+    const a = areaInv ? { x0: 0, y0: 0, x1: c.width, y1: c.height } : areaPx(c.width, c.height)
     return horizontal
       ? Math.round(a.x0 + (a.x1 - a.x0 - box.w) / 2) - box.x
       : Math.round(a.y0 + (a.y1 - a.y0 - box.h) / 2) - box.y
@@ -1341,12 +1353,17 @@ export default function ImageEditor({
                     }}
                   />
                 )}
+                {areaInv && (
+                  <div className="ie-area-dim" style={{ left: pct(area.l, 1), top: pct(area.t, 1), width: pct(area.r - area.l, 1), height: pct(area.b - area.t, 1) }} />
+                )}
                 {!areaFull && (
                   <>
+                    {!areaInv && (<>
                     <div className="ie-area-dim" style={{ left: 0, top: 0, width: '100%', height: pct(area.t, 1) }} />
                     <div className="ie-area-dim" style={{ left: 0, top: pct(area.b, 1), width: '100%', bottom: 0 }} />
                     <div className="ie-area-dim" style={{ left: 0, top: pct(area.t, 1), width: pct(area.l, 1), height: pct(area.b - area.t, 1) }} />
                     <div className="ie-area-dim" style={{ left: pct(area.r, 1), top: pct(area.t, 1), right: 0, height: pct(area.b - area.t, 1) }} />
+                    </>)}
                     <div
                       className="ie-area-box"
                       style={{ left: pct(area.l, 1), top: pct(area.t, 1), width: pct(area.r - area.l, 1), height: pct(area.b - area.t, 1) }}
@@ -1783,8 +1800,24 @@ export default function ImageEditor({
                       <span className="muted">
                         {r.x1 - r.x0}×{r.y1 - r.y0}
                         {areaFull && ' (전체)'}
+                        {areaInv && ' · 반전: 바깥만 편집'}
                       </span>
-                      <button className="chip" onClick={() => setArea({ l: 0, t: 0, r: 1, b: 1 })} disabled={areaFull || !areaEditing}>
+                      <button
+                        className={`chip ${areaInverted ? 'active' : ''}`}
+                        onClick={() => setAreaInverted((v) => !v)}
+                        disabled={!areaEditing || (areaFull && !areaInverted)}
+                        title="사각형 안 대신 바깥만 편집되게 합니다"
+                      >
+                        ⇄ 영역 반전
+                      </button>
+                      <button
+                        className="chip"
+                        onClick={() => {
+                          setArea({ l: 0, t: 0, r: 1, b: 1 })
+                          setAreaInverted(false)
+                        }}
+                        disabled={(areaFull && !areaInverted) || !areaEditing}
+                      >
                         전체로
                       </button>
                     </div>
@@ -1792,7 +1825,7 @@ export default function ImageEditor({
                       {areaEditing
                         ? '캔버스의 왼쪽·오른쪽·위·아래 가장자리 선을 드래그(또는 px 입력)해서 영역을 정한 뒤 "영역 조절 끝내기"를 누르세요. '
                         : '"영역 조절 켜기"를 눌러야 영역을 바꿀 수 있습니다. '}
-                      영역 안에서만 편집이 반영되고 다음 이미지로 넘어가도 유지되며
+                      영역 안(반전하면 바깥)에서만 편집이 반영되고 다음 이미지로 넘어가도 유지되며
                       (크기가 다르면 비율대로), 회전·크기 변경·자르기는 이미지 전체에 적용됩니다.
                     </span>
                   </>
