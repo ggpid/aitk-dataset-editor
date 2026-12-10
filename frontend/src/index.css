@@ -2031,3 +2031,8 @@ main > .spinner {
   border-radius: 8px;
   padding: 8px;
 }
+
+.ie-cutfill .swatch {
+  width: 20px;
+  height: 20px;
+}

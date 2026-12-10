@@ -109,6 +109,8 @@ type Prefs = {
   tolerance: number
   global: boolean
   selAA: boolean
+  cutFillOn: boolean // cut leaves cutFillColor instead of transparency
+  cutFillColor: string
   refMode: RefMode // compare: the other image under / over the edited one
   refOpacity: number
   editOpacity: number // display-only opacity of the edited image
@@ -122,6 +124,8 @@ const DEFAULT_PREFS: Prefs = {
   tolerance: 16,
   global: false,
   selAA: false,
+  cutFillOn: false,
+  cutFillColor: '#ffffff',
   refMode: 'under',
   refOpacity: 100,
   editOpacity: 70,
@@ -699,9 +703,16 @@ export default function ImageEditor({
   const cutSel = () => {
     if (!copySel(true)) return
     const c = canvasRef.current!
-    if (selRef.current) deleteSelected()
-    else commitMasked(makeCanvas(c.width, c.height))
-    toast('잘라냄 — Ctrl+V 로 붙여넣기', 'info')
+    const p = prefsRef.current
+    // the cut part becomes transparent, or the chosen colour when that option is on
+    const next = makeCanvas(c.width, c.height)
+    if (p.cutFillOn) {
+      const n = ctx2d(next)
+      n.fillStyle = p.cutFillColor
+      n.fillRect(0, 0, next.width, next.height)
+    }
+    commitMasked(next)
+    toast(`잘라냄 (${p.cutFillOn ? `${p.cutFillColor} 로 채움` : '투명'}) — Ctrl+V 로 붙여넣기`, 'info')
   }
   /** Paste the clipboard as a floating layer at the place it was copied from (clamped). */
   const paste = () => {
@@ -1724,6 +1735,33 @@ export default function ImageEditor({
                     복사해서 이동
                   </button>
                 </div>
+                <label className="check">
+                  <input type="checkbox" checked={prefs.cutFillOn} onChange={(e) => setPrefs({ cutFillOn: e.target.checked })} />
+                  잘라내기 시 잘라낸 부분을 투명 대신 색으로 채우기
+                </label>
+                {prefs.cutFillOn && (
+                  <div className="row wrap ie-cutfill">
+                    <input
+                      type="color"
+                      value={prefs.cutFillColor}
+                      onChange={(e) => setPrefs({ cutFillColor: e.target.value })}
+                      aria-label="잘라낸 부분을 채울 색"
+                    />
+                    <code>{prefs.cutFillColor}</code>
+                    {(['#ffffff', '#000000'] as const).map((c) => (
+                      <button
+                        key={c}
+                        className={`swatch ${prefs.cutFillColor === c ? 'active' : ''}`}
+                        style={{ background: c }}
+                        title={c}
+                        onClick={() => setPrefs({ cutFillColor: c })}
+                      />
+                    ))}
+                    <button className="chip" onClick={() => setPrefs({ cutFillColor: prefs.color })} title="위의 현재 색을 사용">
+                      현재 색
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             {!floating && clipboard.current && (
