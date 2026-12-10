@@ -1150,7 +1150,15 @@ export default function ImageEditor({
                     return (
                       <div
                         key={edge}
-                        className={`ie-edge ${vertical ? 'v' : 'h'} ${areaFull ? 'full' : ''}`}
+                        className={`ie-edge ${vertical ? 'v' : 'h'} ${areaFull ? 'full' : ''} ${
+                          // at the image border the grab zone sits outside the image, so painting
+                          // along the border never grabs the edge by accident
+                          (edge === 'l' || edge === 't') && area[edge] <= 0
+                            ? 'out-start'
+                            : (edge === 'r' || edge === 'b') && area[edge] >= 1
+                              ? 'out-end'
+                              : ''
+                        }`}
                         style={
                           vertical
                             ? { left: pct(area[edge], 1), top: pct(area.t, 1), height: pct(area.b - area.t, 1) }

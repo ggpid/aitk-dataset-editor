@@ -1987,3 +1987,34 @@ main > .spinner {
 .ie-side .ie-area-grid input[type='number'] {
   width: 72px;
 }
+
+.ie-edge.v.out-start {
+  transform: translateX(-100%);
+}
+.ie-edge.v.out-end {
+  transform: none;
+}
+.ie-edge.h.out-start {
+  transform: translateY(-100%);
+}
+.ie-edge.h.out-end {
+  transform: none;
+}
+.ie-edge.v.out-start::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+.ie-edge.v.out-end::after {
+  left: 0;
+  transform: none;
+}
+.ie-edge.h.out-start::after {
+  top: auto;
+  bottom: 0;
+  transform: none;
+}
+.ie-edge.h.out-end::after {
+  top: 0;
+  transform: none;
+}
