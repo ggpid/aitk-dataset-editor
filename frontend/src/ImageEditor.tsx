@@ -132,6 +132,22 @@ const DEFAULT_PREFS: Prefs = {
   refFit: 'stretch',
 }
 
+const AREA_KEY = 'aitk-editor.image-editor.area:'
+type Area = { l: number; t: number; r: number; b: number }
+/** The editable area last used for this dataset (whole image when none / invalid). */
+function loadArea(dataset: string): { area: Area; inverted: boolean } {
+  const whole = { area: { l: 0, t: 0, r: 1, b: 1 }, inverted: false }
+  try {
+    const v = JSON.parse(localStorage.getItem(AREA_KEY + dataset) ?? 'null')
+    const a = v?.area
+    const ok = (n: unknown) => typeof n === 'number' && n >= 0 && n <= 1
+    if (!a || ![a.l, a.t, a.r, a.b].every(ok) || a.l >= a.r || a.t >= a.b) return whole
+    return { area: { l: a.l, t: a.t, r: a.r, b: a.b }, inverted: !!v.inverted }
+  } catch {
+    return whole
+  }
+}
+
 /** The image shown together with the edited one (compare view: the other side). */
 export type EditorReference = { url: string; label: string }
 function loadPrefs(): Prefs {
@@ -362,9 +378,19 @@ export default function ImageEditor({
   const sel = selRef.current
   // Editable area: a rectangle (fractions of the image, so it stays put across images)
   // outside which edits have no effect. Set by dragging the canvas edges.
-  const [area, setArea] = useState({ l: 0, t: 0, r: 1, b: 1 })
+  const [area, setArea] = useState(() => loadArea(dataset).area)
   const [areaEditing, setAreaEditing] = useState(false) // edges can be changed only while this is on
-  const [areaInverted, setAreaInverted] = useState(false) // edit only OUTSIDE the rectangle
+  const [areaInverted, setAreaInverted] = useState(() => loadArea(dataset).inverted) // edit only OUTSIDE the rectangle
+  // Remember the area per dataset in this browser.
+  useEffect(() => {
+    try {
+      const full = area.l <= 0 && area.t <= 0 && area.r >= 1 && area.b >= 1
+      if (full && !areaInverted) localStorage.removeItem(AREA_KEY + dataset)
+      else localStorage.setItem(AREA_KEY + dataset, JSON.stringify({ area, inverted: areaInverted }))
+    } catch {
+      /* storage unavailable */
+    }
+  }, [dataset, area, areaInverted])
   const areaFull = area.l <= 0 && area.t <= 0 && area.r >= 1 && area.b >= 1
   const areaInv = areaInverted && !areaFull // inverting the whole image would leave nothing
   const areaPx = (w: number, h: number) => ({
