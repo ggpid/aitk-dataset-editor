@@ -159,7 +159,7 @@ function loadPrefs(): Prefs {
 }
 
 const HISTORY_BYTES = 512 * 1024 * 1024
-const PRESET_COLORS = ['#ffffff', '#000000', '#808080', '#ff0000', '#00ff00', '#0000ff', '#b9b543', '#666666', '#a34f4f', '#5768bc']
+const PRESET_COLORS = ['#ffffff', '#000000', '#808080', '#b9b543', '#666666', '#a34f4f', '#5768bc', '#14991d']
 
 const hexToRgb = (hex: string) => {
   const n = parseInt(hex.slice(1), 16)
