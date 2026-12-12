@@ -62,7 +62,13 @@ export default function DuplicateDialog({
       ? `긴 변 ${resize.long_side}px`
       : resize.mode === 'scale'
         ? `${resize.scale}%`
-        : `${resize.width}×${resize.height}`
+        : `${resize.width}×${resize.height}, ${
+            resize.fit === 'stretch'
+              ? '늘이기'
+              : resize.fit === 'crop'
+                ? '비율 유지·크롭'
+                : `비율 유지·배경 ${resize.pad_transparent ? '투명' : resize.pad_color}`
+          }`
 
   const submit = async () => {
     if (value === null || invalid || resizeInvalid || saving) return
@@ -266,10 +272,72 @@ export default function DuplicateDialog({
                         aria-label="높이"
                       />{' '}
                       px
-                      <span className="muted"> (비율이 다르면 늘어남)</span>
                     </label>
                   )}
                 </div>
+                {resize.mode === 'exact' && (
+                  <div className="row">
+                    비율이 다르면:
+                    {(
+                      [
+                        ['stretch', '늘이기', '비율을 무시하고 정확한 크기로 늘이거나 줄입니다'],
+                        ['pad', '비율 유지 + 배경 추가', '이미지 전체가 들어가게 줄이고 남는 부분을 배경으로 채웁니다'],
+                        ['crop', '비율 유지 + 크롭', '크기를 꽉 채우게 맞추고 넘치는 부분을 가운데 기준으로 잘라냅니다'],
+                      ] as const
+                    ).map(([f, label, title]) => (
+                      <button
+                        key={f}
+                        type="button"
+                        title={title}
+                        className={`chip ${resize.fit === f ? 'active' : ''}`}
+                        onClick={() => setResize({ fit: f })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {resize.mode === 'exact' && resize.fit === 'pad' && (
+                  <div className="row">
+                    배경:
+                    <button
+                      type="button"
+                      className={`chip ${resize.pad_transparent ? 'active' : ''}`}
+                      onClick={() => setResize({ pad_transparent: true })}
+                    >
+                      투명
+                    </button>
+                    <button
+                      type="button"
+                      className={`chip ${!resize.pad_transparent ? 'active' : ''}`}
+                      onClick={() => setResize({ pad_transparent: false })}
+                    >
+                      색
+                    </button>
+                    {!resize.pad_transparent && (
+                      <>
+                        <input
+                          type="color"
+                          value={resize.pad_color}
+                          onChange={(e) => setResize({ pad_color: e.target.value })}
+                          aria-label="배경 색"
+                        />
+                        {['#ffffff', '#000000'].map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            className={`chip ${resize.pad_color === c ? 'active' : ''}`}
+                            onClick={() => setResize({ pad_color: c })}
+                          >
+                            {c === '#ffffff' ? '흰색' : '검정'}
+                          </button>
+                        ))}
+                        <code>{resize.pad_color}</code>
+                      </>
+                    )}
+                    <span className="muted">{resize.pad_transparent ? 'JPG·BMP 처럼 투명을 못 담는 형식은 흰색' : ''}</span>
+                  </div>
+                )}
                 {resize.mode !== 'exact' && (
                   <label className="check">
                     <input
@@ -339,6 +407,9 @@ const RESIZE_DEFAULT: ResizeOptions = {
   height: 1024,
   no_upscale: true,
   resample: 'lanczos',
+  fit: 'stretch',
+  pad_transparent: true,
+  pad_color: '#ffffff',
 }
 
 function loadResize(): ResizeOptions {

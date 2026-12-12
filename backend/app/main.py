@@ -115,6 +115,8 @@ class ResizeBody(BaseModel):
     height: int = 1024
     no_upscale: bool = True
     resample: Literal["lanczos", "nearest"] = "lanczos"
+    fit: Literal["stretch", "pad", "crop"] = "stretch"
+    pad_color: str | None = None
 
 
 class DuplicateBody(BaseModel):

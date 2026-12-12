@@ -505,10 +505,16 @@ class ResizeSpec:
     height: int = 1024
     no_upscale: bool = True  # long_side / scale: never enlarge
     resample: str = "lanczos"  # "lanczos" (photos) | "nearest" (masks, pattern guides)
+    # exact only, when the aspect ratio differs: "stretch" | "pad" (keep ratio, add background) | "crop" (keep ratio, centre crop)
+    fit: str = "stretch"
+    pad_color: str | None = None  # pad background "#rrggbb"; None = transparent (formats without alpha use white)
 
     def __post_init__(self) -> None:
         if self.mode not in ("long_side", "scale", "exact"):
             raise DatasetError(f"알 수 없는 크기 변경 방식: {self.mode}")
+        if self.fit not in ("stretch", "pad", "crop"):
+            raise DatasetError(f"알 수 없는 맞춤 방식: {self.fit}")
+        self.pad_rgb = parse_rgb(self.pad_color) if self.pad_color else None
         if self.resample not in ("lanczos", "nearest"):
             raise DatasetError(f"알 수 없는 리샘플링: {self.resample}")
         if not (1 <= self.long_side <= 16384 and 0 < self.scale <= 1000 and 1 <= self.width <= 16384 and 1 <= self.height <= 16384):
@@ -523,6 +529,38 @@ class ResizeSpec:
         return max(1, round(w * f)), max(1, round(h * f))
 
 
+ALPHA_FORMATS = {"PNG", "WEBP", "TIFF", "GIF"}
+
+
+def resize_to(img: Image.Image, size: tuple[int, int], spec: ResizeSpec, fmt: str | None) -> Image.Image:
+    """Resize to ``size``; for exact sizes with another aspect ratio, stretch, pad or crop per ``spec.fit``."""
+    nearest = spec.resample == "nearest"
+    if img.mode == "P" and not nearest:
+        img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+    method = Image.Resampling.NEAREST if nearest else Image.Resampling.LANCZOS
+    w, h = img.size
+    same_ratio = w * size[1] == h * size[0]
+    if spec.mode != "exact" or spec.fit == "stretch" or same_ratio:
+        return img.resize(size, method)
+    if spec.fit == "crop":
+        return ImageOps.fit(img, size, method, centering=(0.5, 0.5))
+    # pad: scale to fit inside, centre on a background
+    f = min(size[0] / w, size[1] / h)
+    inner = img.resize((max(1, round(w * f)), max(1, round(h * f))), method)
+    transparent = spec.pad_rgb is None and fmt in ALPHA_FORMATS
+    color = spec.pad_rgb or (255, 255, 255)
+    has_alpha = inner.mode in ("RGBA", "LA", "PA") or "transparency" in inner.info
+    if transparent or has_alpha:
+        inner = inner.convert("RGBA")
+        canvas = Image.new("RGBA", size, (0, 0, 0, 0) if transparent else (*color, 255))
+    else:
+        if inner.mode not in ("RGB", "L") or (inner.mode == "L" and len(set(color)) > 1):
+            inner = inner.convert("RGB")
+        canvas = Image.new(inner.mode, size, color if inner.mode == "RGB" else color[0])
+    canvas.paste(inner, ((size[0] - inner.width) // 2, (size[1] - inner.height) // 2))
+    return canvas
+
+
 def process_image(
     src: Path, dst: Path, fill: tuple[int, int, int] | None = None, resize: ResizeSpec | None = None
 ) -> tuple[bool, bool]:
@@ -533,14 +571,6 @@ def process_image(
         fmt, info = im.format, im.info
         img = im
         filled = resized = False
-        if fill is not None:
-            has_alpha = im.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in info
-            if has_alpha:
-                rgba = im.convert("RGBA")
-                if rgba.getchannel("A").getextrema()[0] < 255:
-                    out = Image.new("RGB", rgba.size, fill)
-                    out.paste(rgba, mask=rgba.getchannel("A"))
-                    img, filled = out, True
         exif = info.get("exif")
         if resize is not None:
             upright = ImageOps.exif_transpose(img)  # resize what viewers show
@@ -548,13 +578,17 @@ def process_image(
                 exif = upright.getexif().tobytes() or None  # orientation tag reset
             size = resize.target(*upright.size)
             if size != upright.size:
-                nearest = resize.resample == "nearest"
-                if upright.mode == "P" and not nearest:
-                    upright = upright.convert("RGBA" if "transparency" in upright.info else "RGB")
-                method = Image.Resampling.NEAREST if nearest else Image.Resampling.LANCZOS
-                img, resized = upright.resize(size, method), True
+                img, resized = resize_to(upright, size, resize, fmt), True
             elif upright is not img:
                 img = upright
+        if fill is not None:  # after resizing, so a transparent pad is filled too
+            has_alpha = img.mode in ("RGBA", "LA", "PA", "La", "RGBa") or "transparency" in img.info
+            if has_alpha:
+                rgba = img.convert("RGBA")
+                if rgba.getchannel("A").getextrema()[0] < 255:
+                    out = Image.new("RGB", rgba.size, fill)
+                    out.paste(rgba, mask=rgba.getchannel("A"))
+                    img, filled = out, True
         if not filled and not resized:
             return False, False
         if fmt == "JPEG" and img.mode not in ("RGB", "L", "CMYK"):

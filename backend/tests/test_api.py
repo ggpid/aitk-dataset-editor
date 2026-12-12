@@ -500,3 +500,56 @@ def test_duplicate_selected_items(env):
     assert bad.status_code == 404
     assert client.post("/api/datasets/sel/duplicate", json={"name": "sel_bad", "paths": []}).status_code == 400
     assert not (aitk / "datasets" / "sel_bad").exists()
+
+
+def test_duplicate_resize_exact_fit(env):
+    client, aitk = env
+    d = aitk / "datasets" / "fit"
+    d.mkdir(parents=True)
+    img = Image.new("RGB", (200, 100), (255, 0, 0))
+    img.paste((0, 0, 255), (0, 0, 50, 100))  # blue left quarter
+    img.save(d / "wide.png")
+    img.save(d / "wide.jpg", quality=95)
+    Image.new("L", (100, 50), 255).save(d / "mask.png")
+    Image.new("RGB", (64, 64), (0, 255, 0)).save(d / "square.png")
+    body = lambda n, **kw: {"name": n, "resize": {"mode": "exact", "width": 100, "height": 100, **kw}}  # noqa: E731
+    opened = lambda ds, n: Image.open(aitk / "datasets" / ds / n)  # noqa: E731
+
+    # pad, transparent: image centred 100x50, top/bottom transparent; JPEG (no alpha) gets white
+    r = wait(client, client.post("/api/datasets/fit/duplicate", json=body("fit_pad", fit="pad")))
+    assert r["resized"] == 4
+    with opened("fit_pad", "wide.png") as t:
+        assert t.size == (100, 100) and t.mode == "RGBA"
+        assert t.getpixel((50, 5))[3] == 0 and t.getpixel((80, 50)) == (255, 0, 0, 255) and t.getpixel((10, 50))[:3] == (0, 0, 255)
+    with opened("fit_pad", "wide.jpg") as t:
+        assert t.size == (100, 100) and all(abs(a - 255) < 8 for a in t.getpixel((50, 5)))
+    with opened("fit_pad", "square.png") as t:
+        assert t.mode == "RGB" and t.getpixel((0, 0)) == (0, 255, 0)  # same ratio: plain resize
+
+    # pad, colour: black keeps a grayscale mask grayscale
+    wait(client, client.post("/api/datasets/fit/duplicate", json=body("fit_black", fit="pad", pad_color="#000000")))
+    with opened("fit_black", "mask.png") as t:
+        assert t.mode == "L" and t.getpixel((50, 5)) == 0 and t.getpixel((50, 50)) == 255
+    with opened("fit_black", "wide.png") as t:
+        assert t.mode == "RGB" and t.getpixel((50, 5)) == (0, 0, 0)
+    wait(client, client.post("/api/datasets/fit/duplicate", json=body("fit_col", fit="pad", pad_color="#00ff00")))
+    with opened("fit_col", "mask.png") as t:
+        assert t.mode == "RGB" and t.getpixel((50, 5)) == (0, 255, 0)
+
+    # crop: centre 100x100 of the 200x100 image -> the blue quarter is cut off
+    wait(client, client.post("/api/datasets/fit/duplicate", json=body("fit_crop", fit="crop")))
+    with opened("fit_crop", "wide.png") as t:
+        assert t.size == (100, 100) and t.getpixel((2, 50)) == (255, 0, 0) and t.getpixel((50, 2)) == (255, 0, 0)
+
+    # stretch (default)
+    wait(client, client.post("/api/datasets/fit/duplicate", json=body("fit_st")))
+    with opened("fit_st", "wide.png") as t:
+        assert t.size == (100, 100) and t.getpixel((10, 50))[:3] == (0, 0, 255)
+
+    # pad transparent + fill colour: the pad is filled too
+    wait(client, client.post("/api/datasets/fit/duplicate", json={**body("fit_fill", fit="pad"), "fill_color": "#ffffff"}))
+    with opened("fit_fill", "wide.png") as t:
+        assert t.mode == "RGB" and t.getpixel((50, 5)) == (255, 255, 255)
+
+    bad = client.post("/api/datasets/fit/duplicate", json=body("fit_bad", fit="pad", pad_color="red"))
+    assert bad.status_code in (400, 422) and not (aitk / "datasets" / "fit_bad").exists()

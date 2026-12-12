@@ -270,12 +270,15 @@ export type ResizeOptions = {
   height: number
   no_upscale: boolean
   resample: 'lanczos' | 'nearest'
+  /** exact only, when the aspect ratio differs: stretch, keep ratio + background, keep ratio + centre crop */
+  fit: 'stretch' | 'pad' | 'crop'
+  pad_transparent: boolean
+  pad_color: string // "#rrggbb", used when pad_transparent is off
 }
 
 export const api = {
   getSettings: () => request<Settings>('GET', '/api/settings'),
-  saveSettings: (s: { aitk_path: string; datasets_override: string }) =>
-    request<Settings>('PUT', '/api/settings', s),
+  saveSettings: (s: { aitk_path: string; datasets_override: string }) => request<Settings>('PUT', '/api/settings', s),
 
   listDatasets: () => request<DatasetSummary[]>('GET', '/api/datasets'),
   datasetStats: (name: string) => request<DatasetStats>('GET', `${ds(name)}/stats`),
@@ -295,7 +298,11 @@ export const api = {
       name: newName,
       include_flips: includeFlips,
       fill_color: fillColor,
-      resize,
+      resize: resize && {
+        ...resize,
+        pad_transparent: undefined,
+        pad_color: resize.pad_transparent ? null : resize.pad_color,
+      },
       paths,
     }),
   editImage: (dataset: string, path: string, png: Blob, saveAs: string, updateFlip: boolean) => {
@@ -313,13 +320,12 @@ export const api = {
     include_flips: boolean
     dry_run: D
   }) =>
-    request<D extends true ? MergePlan : { job: JobInfo<{ name: string; items: number; captions: number; conflicts: number; skipped: number }> }>(
-      'POST',
-      '/api/datasets-merge',
-      body,
-    ),
-  renameDataset: (name: string, newName: string) =>
-    request<{ name: string }>('PATCH', ds(name), { name: newName }),
+    request<
+      D extends true
+        ? MergePlan
+        : { job: JobInfo<{ name: string; items: number; captions: number; conflicts: number; skipped: number }> }
+    >('POST', '/api/datasets-merge', body),
+  renameDataset: (name: string, newName: string) => request<{ name: string }>('PATCH', ds(name), { name: newName }),
 
   listItems: (name: string) => request<Item[]>('GET', `${ds(name)}/items`),
   setCaption: (name: string, path: string, caption: string) =>
@@ -333,27 +339,29 @@ export const api = {
     request('POST', `${ds(name)}/flip`),
   removeFlips: (name: string): JobStart<{ removed: string[] }> => request('DELETE', `${ds(name)}/flip`),
 
-  compare: (a: string, b: string, opts: CompareOptions) =>
-    request<CompareResult>('GET', `/api/compare?${qs({ a, b, ...opts })}`),
-  deleteUnpaired: (body: {
-    a: string
-    b: string
-    side: 'a' | 'b' | 'both'
-    paths_a?: string[]
-    paths_b?: string[]
-  } & CompareOptions): JobStart<{ deleted: { a: number; b: number }; flips_deleted: { a: number; b: number } }> =>
+  compare: (a: string, b: string, opts: CompareOptions) => request<CompareResult>('GET', `/api/compare?${qs({ a, b, ...opts })}`),
+  deleteUnpaired: (
+    body: {
+      a: string
+      b: string
+      side: 'a' | 'b' | 'both'
+      paths_a?: string[]
+      paths_b?: string[]
+    } & CompareOptions,
+  ): JobStart<{ deleted: { a: number; b: number }; flips_deleted: { a: number; b: number } }> =>
     request('POST', '/api/compare/delete-unpaired', body),
 
-  saveOverlay: (body: {
-    a: string
-    b: string
-    name: string
-    opacity: number
-    stretch: boolean
-    captions: 'a' | 'b' | 'none'
-    keys: string[]
-  } & CompareOptions): JobStart<{ name: string; written: number; skipped_non_image: number }> =>
-    request('POST', '/api/compare/save-overlay', body),
+  saveOverlay: (
+    body: {
+      a: string
+      b: string
+      name: string
+      opacity: number
+      stretch: boolean
+      captions: 'a' | 'b' | 'none'
+      keys: string[]
+    } & CompareOptions,
+  ): JobStart<{ name: string; written: number; skipped_non_image: number }> => request('POST', '/api/compare/save-overlay', body),
 
   masksInfo: (body: MaskSource) => request<MaskInfo>('POST', '/api/compare/masks/info', body),
   masksPreview: async (
@@ -390,8 +398,7 @@ export const api = {
       overlay_color: string
       overlay_opacity: number
     },
-  ): JobStart<MaskResult> =>
-    request('POST', '/api/compare/masks', body),
+  ): JobStart<MaskResult> => request('POST', '/api/compare/masks', body),
 
   renameItems: <D extends boolean>(
     name: string,
@@ -413,20 +420,13 @@ export const api = {
   batchCaptions: <D extends boolean>(
     name: string,
     body: { paths: string[]; op: CaptionOp; include_linked: boolean; dry_run: D },
-  ) =>
-    request<D extends true ? CaptionPlan : { targets: number; changed: number }>(
-      'POST',
-      `${ds(name)}/captions/batch`,
-      body,
-    ),
+  ) => request<D extends true ? CaptionPlan : { targets: number; changed: number }>('POST', `${ds(name)}/captions/batch`, body),
 
   listPatterns: (name: string) => request<PatternList>('GET', `${ds(name)}/patterns`),
-  patternTarget: (name: string, path: string) =>
-    request<PatternTarget>('GET', `${ds(name)}/patterns/target?${qs({ path })}`),
+  patternTarget: (name: string, path: string) => request<PatternTarget>('GET', `${ds(name)}/patterns/target?${qs({ path })}`),
   savePattern: (name: string, path: string, spec: PatternSpec) =>
     request<{ dataset: string; written: string[] }>('PUT', `${ds(name)}/patterns`, { path, spec }),
-  deletePattern: (name: string, path: string) =>
-    request<{ removed: string[] }>('DELETE', `${ds(name)}/patterns?${qs({ path })}`),
+  deletePattern: (name: string, path: string) => request<{ removed: string[] }>('DELETE', `${ds(name)}/patterns?${qs({ path })}`),
 
   denoisePreview: async (
     name: string,
@@ -536,7 +536,7 @@ export const api = {
   samPreview: (o: SamOptions) => request<SamPreview>('POST', '/api/convert/sam/preview', o),
   samConvert: (o: SamOptions): JobStart<SamResult> => request('POST', '/api/convert/sam', o),
 
-  getJob: <T,>(id: string) => request<JobInfo<T>>('GET', `/api/jobs/${id}`),
+  getJob: <T>(id: string) => request<JobInfo<T>>('GET', `/api/jobs/${id}`),
   listJobs: (active = true) => request<JobInfo[]>('GET', `/api/jobs?active=${active}`),
   cancelJob: (id: string) => request<JobInfo>('POST', `/api/jobs/${id}/cancel`),
 }
@@ -617,12 +617,10 @@ export async function uploadWithProgress(
   return saved
 }
 
-export const fileUrl = (dataset: string, item: Item) =>
-  `${ds(dataset)}/file?${qs({ path: item.path, v: item.mtime })}`
+export const fileUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${qs({ path: item.path, v: item.mtime })}`
 
 /** URL that makes the browser save the original file (Content-Disposition: attachment). */
-export const downloadUrl = (dataset: string, item: Item) =>
-  `${ds(dataset)}/file?${qs({ path: item.path, download: true })}`
+export const downloadUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${qs({ path: item.path, download: true })}`
 
 /** Start a download of a URL or blob without leaving the page. */
 export function triggerDownload(href: string, filename?: string) {
