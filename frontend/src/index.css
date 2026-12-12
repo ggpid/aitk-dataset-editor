@@ -515,6 +515,10 @@ ul.plain {
   flex-direction: column;
   gap: 8px;
 }
+.toasts-left {
+  right: auto;
+  left: 24px;
+}
 .toast {
   background: var(--panel-2);
   border: 1px solid var(--border);

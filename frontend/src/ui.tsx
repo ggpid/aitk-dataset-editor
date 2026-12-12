@@ -6,6 +6,7 @@ interface Toast {
   id: number
   kind: ToastKind
   text: string
+  left?: boolean
 }
 
 interface ConfirmOptions {
@@ -16,7 +17,8 @@ interface ConfirmOptions {
 }
 
 interface UiContextValue {
-  toast: (text: string, kind?: ToastKind) => void
+  /** ``where: 'left'`` shows it bottom-left instead of bottom-right. */
+  toast: (text: string, kind?: ToastKind, where?: 'left' | 'right') => void
   confirm: (opts: ConfirmOptions) => Promise<boolean>
 }
 
@@ -27,9 +29,9 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<(ConfirmOptions & { resolve: (v: boolean) => void }) | null>(null)
   const nextId = useRef(1)
 
-  const toast = useCallback((text: string, kind: ToastKind = 'info') => {
+  const toast = useCallback((text: string, kind: ToastKind = 'info', where: 'left' | 'right' = 'right') => {
     const id = nextId.current++
-    setToasts((t) => [...t, { id, kind, text }])
+    setToasts((t) => [...t, { id, kind, text, left: where === 'left' }])
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 6000 : 3000)
   }, [])
 
@@ -46,13 +48,17 @@ export function UiProvider({ children }: { children: ReactNode }) {
   return (
     <UiContext.Provider value={{ toast, confirm }}>
       {children}
-      <div className="toasts">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`}>
-            {t.text}
-          </div>
-        ))}
-      </div>
+      {[false, true].map((left) => (
+        <div key={String(left)} className={left ? 'toasts toasts-left' : 'toasts'}>
+          {toasts
+            .filter((t) => !!t.left === left)
+            .map((t) => (
+              <div key={t.id} className={`toast toast-${t.kind}`}>
+                {t.text}
+              </div>
+            ))}
+        </div>
+      ))}
       {dialog && (
         <Modal onClose={() => close(false)}>
           <div className="dialog">

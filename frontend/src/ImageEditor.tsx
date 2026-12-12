@@ -1130,6 +1130,7 @@ export default function ImageEditor({
           ['.jpg', '.jpeg', '.bmp'].includes(item.ext) ? ' · 투명한 부분은 흰색으로 저장됩니다' : ''
         }`,
         'success',
+        'left',
       )
       onSaved()
       return true
