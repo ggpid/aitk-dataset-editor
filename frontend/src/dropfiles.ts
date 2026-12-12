@@ -3,9 +3,8 @@
  * dropped folders are walked recursively and only their image files (plus a .txt
  * caption next to an image with the same stem) are taken.
  *
- * Datasets are flat, so files from folders are uploaded by their base name. When two
- * files would end up with the same name, those files are renamed after their path
- * inside the dropped folder (e.g. "cats/a.png" -> "cats_a.png"); captions follow their image.
+ * Datasets are flat, so files from folders get their folder names as a prefix, from the
+ * dropped folder down (e.g. "root/cats/a.png" -> "root_cats_a.png"); captions follow their image.
  */
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff'])
@@ -72,20 +71,9 @@ export async function filesFromDrop(dt: DataTransfer): Promise<{ files: File[]; 
   const keyOf = (f: Found) => (dirOf(f.path) + stemOf(f.file.name)).toLowerCase()
   const picked = found.filter((f) => IMAGE_EXTS.has(extOf(f.path)) || (extOf(f.path) === '.txt' && imageKeys.has(keyOf(f))))
 
-  // Rename stems that collide (between folders, or with a plainly dropped file).
-  const stemOwners = new Map<string, Set<string>>() // lowercase stem -> image keys using it
-  const claim = (stem: string, key: string) => {
-    const s = stemOwners.get(stem) ?? new Set()
-    s.add(key)
-    stemOwners.set(stem, s)
-  }
-  for (const f of plain) claim(stemOf(f.name).toLowerCase(), '\0plain:' + stemOf(f.name).toLowerCase())
-  for (const f of picked) if (IMAGE_EXTS.has(extOf(f.path))) claim(stemOf(f.file.name).toLowerCase(), keyOf(f))
-  const renamed = picked.map(({ file, path }) => {
-    const collides = (stemOwners.get(stemOf(file.name).toLowerCase())?.size ?? 0) > 1
-    if (!collides) return file
-    const name = path.replace(/[\\/]+/g, '_')
-    return new File([file], name, { type: file.type, lastModified: file.lastModified })
-  })
+  // Prefix each file with its folder path: "root/cats/a.png" -> "root_cats_a.png".
+  const renamed = picked.map(({ file, path }) =>
+    new File([file], path.replace(/[\\/]+/g, '_'), { type: file.type, lastModified: file.lastModified }),
+  )
   return { files: [...plain, ...renamed], folders: true }
 }
