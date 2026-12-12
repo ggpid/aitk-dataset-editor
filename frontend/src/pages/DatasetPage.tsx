@@ -1,3 +1,4 @@
+import { filesFromDrop } from '../dropfiles'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
@@ -154,8 +155,8 @@ export default function DatasetPage() {
       title: '좌우 반전(flip) 이미지 추가',
       message: (
         <>
-          원본 이미지 {originals}개에 대해 <code>파일명_flip.확장자</code> 로 좌우 반전된 이미지를 만들고 캡션도
-          복사합니다. 이미 _flip 이 있는 항목은 건너뜁니다.
+          원본 이미지 {originals}개에 대해 <code>파일명_flip.확장자</code> 로 좌우 반전된 이미지를 만들고 캡션도 복사합니다. 이미
+          _flip 이 있는 항목은 건너뜁니다.
         </>
       ),
       confirmText: 'flip 추가',
@@ -234,7 +235,12 @@ export default function DatasetPage() {
       onDrop={(e) => {
         e.preventDefault()
         setDragging(false)
-        upload(Array.from(e.dataTransfer.files))
+        filesFromDrop(e.dataTransfer)
+          .then(({ files, folders }) => {
+            if (folders && !files.length) toast('놓은 폴더에서 이미지 파일을 찾지 못했습니다.', 'info')
+            else upload(files)
+          })
+          .catch((err) => toast(errorText(err), 'error'))
       }}
     >
       <div className="page-head">
@@ -386,7 +392,11 @@ export default function DatasetPage() {
                     {it.path}
                   </div>
                   {isEditable(it) && (
-                    <button className="pattern-btn" title="이미지 편집 (브러시·지우개·자르기·회전·크기·색 보정)" onClick={() => setEditItem(it)}>
+                    <button
+                      className="pattern-btn"
+                      title="이미지 편집 (브러시·지우개·자르기·회전·크기·색 보정)"
+                      onClick={() => setEditItem(it)}
+                    >
                       ✎ 편집
                     </button>
                   )}
@@ -595,7 +605,9 @@ function Lightbox({
             {index + 1} / {items.length} · {formatBytes(it.size)}
           </div>
           <CaptionEditor dataset={dataset} item={it} rows={10} onSaved={(c) => onCaption(it.path, c)} />
-          <small className="muted">Ctrl+Enter 또는 포커스 해제 시 저장 · ←/→ 이동 · 휠 확대/축소, 드래그 이동, 더블클릭·0 원래 크기 · Esc 닫기</small>
+          <small className="muted">
+            Ctrl+Enter 또는 포커스 해제 시 저장 · ←/→ 이동 · 휠 확대/축소, 드래그 이동, 더블클릭·0 원래 크기 · Esc 닫기
+          </small>
           <div className="spacer" />
           {isEditable(it) && (
             <button onClick={() => onEdit(it)} title="브러시·지우개·자르기·회전·크기·색 보정">
