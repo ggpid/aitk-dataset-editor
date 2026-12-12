@@ -2036,3 +2036,15 @@ main > .spinner {
   width: 20px;
   height: 20px;
 }
+/* selections / crop / strokes can start outside the image */
+.ie-stage.tool-rect,
+.ie-stage.tool-lasso,
+.ie-stage.tool-crop,
+.ie-stage.tool-brush,
+.ie-stage.tool-eraser {
+  cursor: crosshair;
+  touch-action: none;
+}
+.ie-stage .ie-zoom-btns {
+  cursor: default;
+}

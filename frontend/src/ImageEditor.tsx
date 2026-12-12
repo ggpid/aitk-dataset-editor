@@ -876,6 +876,7 @@ export default function ImageEditor({
 
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0 || loading || loadError || tool === 'pan' || zoom.spaceHeld()) return
+    if ((e.target as HTMLElement).closest('button, input, select, .ie-zoom-btns')) return // stage overlays
     const c = canvasRef.current!
     const [x, y] = toPixel(e)
     const p = prefsRef.current
@@ -887,6 +888,7 @@ export default function ImageEditor({
       return
     }
     if (tool === 'picker') {
+      if (x < 0 || y < 0 || x >= c.width || y >= c.height) return
       const px = Math.min(c.width - 1, Math.max(0, Math.floor(x)))
       const py = Math.min(c.height - 1, Math.max(0, Math.floor(y)))
       const d = ctx2d(c).getImageData(px, py, 1, 1).data
@@ -1307,17 +1309,22 @@ export default function ImageEditor({
           </button>
         </div>
         <div className="ie-body">
-          <div className="ie-stage" ref={(el) => {
-            paneRef.current = el
-            zoom.containerRef(el)
-          }}>
+          {/* Pointer handlers sit on the whole stage, so a selection, crop or stroke can start
+              in the dark area outside the image (clamped to the edge) and drag inward. */}
+          <div
+            className={`ie-stage tool-${tool}`}
+            ref={(el) => {
+              paneRef.current = el
+              zoom.containerRef(el)
+            }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+          >
             <ZoomPane zoom={zoom}>
               <div
                 className={`ie-canvas-wrap tool-${tool} ${refOn && prefs.refMode === 'under' ? 'checker' : ''}`}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                onPointerCancel={onPointerUp}
                 onPointerLeave={() => setCursor(null)}
               >
                 {refImg}
