@@ -2082,3 +2082,11 @@ main > .spinner {
 .ie-xf-rot {
   cursor: grab;
 }
+.ie-xf-h.vertex {
+  cursor: crosshair;
+  fill: #ffeb3b;
+}
+.ie-xf polygon.ie-xf-shape {
+  stroke: #4fc3f7;
+  stroke-dasharray: 4 3;
+}

@@ -95,7 +95,17 @@ const rectPts = (r: Rect): Pt[] => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.
  * (x,y = top-left in image px). ``quad`` is where the canvas corners land (TL, TR, BR, BL,
  * relative to x,y; a plain rectangle when absent). ``base`` is the image before the pixels
  * were lifted out, restored when the transform is cancelled. */
-type Floating = { canvas: HTMLCanvasElement; x: number; y: number; quad?: Pt[]; base?: HTMLCanvasElement }
+type Floating = {
+  canvas: HTMLCanvasElement
+  x: number
+  y: number
+  quad?: Pt[]
+  base?: HTMLCanvasElement
+  /** A lifted polygon: its vertices in canvas px (src) and, once a vertex has been dragged,
+   * where they are now (dst, relative to x,y). With dst the pixels follow the vertices
+   * (mean value coordinates) instead of the quad. */
+  mesh?: { src: Pt[]; dst: Pt[] | null }
+}
 const rectQuad = (w: number, h: number): Pt[] => [[0, 0], [w, 0], [w, h], [0, h]]
 const quadOf = (f: Floating): Pt[] => f.quad ?? rectQuad(f.canvas.width, f.canvas.height)
 const quadBox = (q: Pt[]) => {
@@ -130,6 +140,150 @@ function homography(w: number, h: number, q: Pt[]): number[] {
     d = y1 - y0 + g * y1; e = y3 - y0 + hh * y3
   }
   return [a / w, b / h, x0, d / w, e / h, y0, g / w, hh / h]
+}
+
+const applyH = (M: number[], [s, t]: Pt): Pt => {
+  const d = M[6] * s + M[7] * t + 1
+  return [(M[0] * s + M[1] * t + M[2]) / d, (M[3] * s + M[4] * t + M[5]) / d]
+}
+/** Inverse of a homography from ``homography`` (maps image px back to source px). */
+const invH = ([A, B, C, D, E, F, G, H]: number[]) => {
+  const i = [E - F * H, C * H - B, B * F - C * E, F * G - D, A - C * G, C * D - A * F, D * H - E * G, B * G - A * H, A * E - B * D]
+  return ([X, Y]: Pt): Pt => {
+    const w = i[6] * X + i[7] * Y + i[8]
+    return [(i[0] * X + i[1] * Y + i[2]) / w, (i[3] * X + i[4] * Y + i[5]) / w]
+  }
+}
+/** Point map that carries quad q0 onto quad q1 (same corner order). */
+const quadToQuad = (q0: Pt[], q1: Pt[]) => {
+  const back = invH(homography(1, 1, q0))
+  const fwd = homography(1, 1, q1)
+  return (p: Pt) => applyH(fwd, back(p))
+}
+/** Where the polygon vertices of a lifted selection are now (relative to x,y). */
+const meshDst = (f: Floating): Pt[] | null => {
+  if (!f.mesh) return null
+  if (f.mesh.dst) return f.mesh.dst
+  const M = homography(f.canvas.width, f.canvas.height, quadOf(f))
+  return f.mesh.src.map((p) => applyH(M, p))
+}
+/** Bounding box of the floating pixels (relative to x,y). */
+const floatBox = (f: Floating) => quadBox(f.mesh?.dst ?? quadOf(f))
+
+/** Mean value coordinates of p in polygon v (any simple polygon); null when outside. */
+function mvc(p: Pt, v: Pt[], w: Float64Array): boolean {
+  const n = v.length
+  let inside = false
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [xi, yi] = v[i]
+    const [xj, yj] = v[j]
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside
+  }
+  if (!inside) return false
+  const sx = new Float64Array(n)
+  const sy = new Float64Array(n)
+  const r = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
+    sx[i] = v[i][0] - p[0]
+    sy[i] = v[i][1] - p[1]
+    r[i] = Math.hypot(sx[i], sy[i])
+    if (r[i] < 1e-9) {
+      w.fill(0)
+      w[i] = 1
+      return true
+    }
+  }
+  const tanHalf = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n
+    const A = sx[i] * sy[j] - sx[j] * sy[i]
+    const D = sx[i] * sx[j] + sy[i] * sy[j]
+    if (Math.abs(A) < 1e-12 && D < 0) {
+      // on the edge i-j: linear between the two
+      w.fill(0)
+      w[i] = r[j] / (r[i] + r[j])
+      w[j] = r[i] / (r[i] + r[j])
+      return true
+    }
+    tanHalf[i] = (r[i] * r[j] - D) / A
+  }
+  let sum = 0
+  for (let i = 0; i < n; i++) {
+    w[i] = (tanHalf[(i + n - 1) % n] + tanHalf[i]) / r[i]
+    sum += w[i]
+  }
+  if (!Number.isFinite(sum) || Math.abs(sum) < 1e-12) return false
+  for (let i = 0; i < n; i++) w[i] /= sum
+  return true
+}
+
+/** Sample ``sd`` (sw×sh RGBA) at continuous source px (s, t) into ``od[o..o+3]``. */
+function sampleAt(od: Uint8ClampedArray, o: number, sd: Uint8ClampedArray, sw: number, sh: number, s: number, t: number, smooth: boolean) {
+  if (!(s >= 0 && t >= 0 && s < sw && t < sh)) return
+  if (!smooth) {
+    const k = ((t | 0) * sw + (s | 0)) * 4
+    od[o] = sd[k]
+    od[o + 1] = sd[k + 1]
+    od[o + 2] = sd[k + 2]
+    od[o + 3] = sd[k + 3]
+    return
+  }
+  // bilinear with premultiplied alpha
+  const fx = s - 0.5
+  const fy = t - 0.5
+  const ix = Math.floor(fx)
+  const iy = Math.floor(fy)
+  const ax = fx - ix
+  const ay = fy - iy
+  let r = 0, g = 0, b = 0, a = 0
+  for (let j = 0; j < 4; j++) {
+    const cx = Math.min(sw - 1, Math.max(0, ix + (j & 1)))
+    const cy = Math.min(sh - 1, Math.max(0, iy + (j >> 1)))
+    const wt = (j & 1 ? ax : 1 - ax) * (j >> 1 ? ay : 1 - ay)
+    const k = (cy * sw + cx) * 4
+    const al = sd[k + 3] * wt
+    r += sd[k] * al
+    g += sd[k + 1] * al
+    b += sd[k + 2] * al
+    a += al
+  }
+  if (a <= 0) return
+  od[o] = r / a
+  od[o + 1] = g / a
+  od[o + 2] = b / a
+  od[o + 3] = a
+}
+
+/** Warp ``src`` so its polygon ``srcPts`` lands on ``dstPts``, rendering the dst box
+ * (x0, y0, bw×bh, in dst px) at ``k`` canvas px per dst px. */
+function warpMesh(src: HTMLCanvasElement, srcPts: Pt[], dstPts: Pt[], x0: number, y0: number, bw: number, bh: number, k: number, smooth: boolean) {
+  const ow = Math.max(1, Math.round(bw * k))
+  const oh = Math.max(1, Math.round(bh * k))
+  const out = new ImageData(ow, oh)
+  const od = out.data
+  const sw = src.width
+  const sh = src.height
+  const sd = ctx2d(src).getImageData(0, 0, sw, sh).data
+  const n = srcPts.length
+  const w = new Float64Array(n)
+  const p: Pt = [0, 0]
+  for (let py = 0; py < oh; py++) {
+    p[1] = y0 + ((py + 0.5) * bh) / oh
+    for (let px = 0; px < ow; px++) {
+      p[0] = x0 + ((px + 0.5) * bw) / ow
+      if (!mvc(p, dstPts, w)) continue
+      let s = 0
+      let t = 0
+      for (let i = 0; i < n; i++) {
+        s += w[i] * srcPts[i][0]
+        t += w[i] * srcPts[i][1]
+      }
+      sampleAt(od, (py * ow + px) * 4, sd, sw, sh, s, t, smooth)
+    }
+  }
+  const c = makeCanvas(ow, oh)
+  ctx2d(c).putImageData(out, 0, 0)
+  return c
 }
 
 /** Draw ``src`` warped onto the quad ``q`` (absolute image px) over ``dst``. */
@@ -172,31 +326,7 @@ function drawWarped(dst: HTMLCanvasElement, src: HTMLCanvasElement, q: Pt[], smo
       if (Math.abs(w) < 1e-12) continue
       const s = (i0 * X + i1 * Y + i2) / w
       const t = (i3 * X + i4 * Y + i5) / w
-      if (!(s >= 0 && t >= 0 && s < sw && t < sh)) continue
-      const o = (py * bw + px) * 4
-      if (!smooth) {
-        const k = ((t | 0) * sw + (s | 0)) * 4
-        od[o] = sd[k]; od[o + 1] = sd[k + 1]; od[o + 2] = sd[k + 2]; od[o + 3] = sd[k + 3]
-        continue
-      }
-      // bilinear with premultiplied alpha
-      const fx = s - 0.5
-      const fy = t - 0.5
-      const ix = Math.floor(fx)
-      const iy = Math.floor(fy)
-      const ax = fx - ix
-      const ay = fy - iy
-      let r = 0, g = 0, b = 0, a = 0
-      for (let j = 0; j < 4; j++) {
-        const cx = Math.min(sw - 1, Math.max(0, ix + (j & 1)))
-        const cy = Math.min(sh - 1, Math.max(0, iy + (j >> 1)))
-        const wt = (j & 1 ? ax : 1 - ax) * (j >> 1 ? ay : 1 - ay)
-        const k = (cy * sw + cx) * 4
-        const al = sd[k + 3] * wt
-        r += sd[k] * al; g += sd[k + 1] * al; b += sd[k + 2] * al; a += al
-      }
-      if (a <= 0) continue
-      od[o] = r / a; od[o + 1] = g / a; od[o + 2] = b / a; od[o + 3] = a
+      sampleAt(od, (py * bw + px) * 4, sd, sw, sh, s, t, smooth)
     }
   }
   const tmp = makeCanvas(bw, bh)
@@ -561,8 +691,10 @@ export default function ImageEditor({
   }
   const floatDrag = useRef<{ id: number; sx: number; sy: number; ox: number; oy: number } | null>(null)
   // free transform handles: 'free' scales/rotates, 'distort' moves corners on their own (Ctrl does it too)
-  const [xfMode, setXfMode] = useState<'free' | 'distort'>('free')
-  const xfDrag = useRef<{ id: number; kind: 'corner' | 'edge' | 'rotate'; i: number; q0: Pt[]; p0: Pt } | null>(null)
+  // 'vertex': drag the lifted polygon's own vertices one by one
+  const [xfMode, setXfMode] = useState<'free' | 'distort' | 'vertex'>('free')
+  const xfDrag = useRef<{ id: number; kind: 'corner' | 'edge' | 'rotate' | 'vertex'; i: number; q0: Pt[]; p0: Pt; dst0: Pt[] | null } | null>(null)
+  const meshCanvasRef = useRef<HTMLCanvasElement>(null)
   const floatCanvasRef = useRef<HTMLCanvasElement>(null)
   const dimRef = useRef<HTMLCanvasElement>(null)
 
@@ -810,7 +942,7 @@ export default function ImageEditor({
   const centre = (horizontal: boolean) => {
     const f = floatingRef.current
     if (f) {
-      const bb = quadBox(quadOf(f))
+      const bb = floatBox(f)
       const box = { x: Math.round(f.x + bb.x0), y: Math.round(f.y + bb.y0), w: Math.round(bb.x1 - bb.x0), h: Math.round(bb.y1 - bb.y0) }
       const d = centreOffset(box, horizontal)
       return setFloating(horizontal ? { ...f, x: f.x + d } : { ...f, y: f.y + d })
@@ -875,7 +1007,18 @@ export default function ImageEditor({
     const f = floatingRef.current
     if (!f) return
     const next = copyOfCanvas()
-    if (f.quad) drawWarped(next, f.canvas, f.quad.map(([x, y]) => [f.x + x, f.y + y] as Pt), prefsRef.current.xfSmooth)
+    const smooth = prefsRef.current.xfSmooth
+    if (f.mesh?.dst) {
+      const bb = floatBox(f)
+      const x0 = Math.max(0, Math.floor(f.x + bb.x0))
+      const y0 = Math.max(0, Math.floor(f.y + bb.y0))
+      const x1 = Math.min(next.width, Math.ceil(f.x + bb.x1))
+      const y1 = Math.min(next.height, Math.ceil(f.y + bb.y1))
+      if (x1 > x0 && y1 > y0) {
+        const dst = f.mesh.dst.map(([x, y]) => [f.x + x, f.y + y] as Pt)
+        ctx2d(next).drawImage(warpMesh(f.canvas, f.mesh.src, dst, x0, y0, x1 - x0, y1 - y0, 1, smooth), x0, y0)
+      }
+    } else if (f.quad) drawWarped(next, f.canvas, f.quad.map(([x, y]) => [f.x + x, f.y + y] as Pt), smooth)
     else ctx2d(next).drawImage(f.canvas, f.x, f.y)
     setFloating(null)
     commitMasked(next, false)
@@ -926,13 +1069,43 @@ export default function ImageEditor({
     }
     ctx.restore()
     bump()
-    setFloating({ canvas: out, x: b.x, y: b.y, quad: rectQuad(b.w, b.h), base })
+    // a single polygon keeps its vertices as handles
+    const cur = selRef.current!
+    const st = cur.steps.length === 1 ? cur.steps[0] : null
+    let mesh: Floating['mesh']
+    if (st?.kind === 'shape') {
+      const kx = c.width / cur.base.w
+      const ky = c.height / cur.base.h
+      const pts: Pt[] = []
+      for (const [x, y] of st.pts) {
+        const pt: Pt = [x * kx - b.x, y * ky - b.y]
+        const last = pts[pts.length - 1]
+        if (!last || Math.hypot(last[0] - pt[0], last[1] - pt[1]) > 0.5) pts.push(pt)
+      }
+      if (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= 0.5) pts.pop()
+      if (pts.length >= 3) mesh = { src: pts, dst: null }
+      const axisRect = pts.length === 4 && pts.every((p, i) => {
+        const q = pts[(i + 1) % 4]
+        return Math.abs(p[0] - q[0]) < 0.5 || Math.abs(p[1] - q[1]) < 0.5
+      })
+      setXfMode(mesh && !axisRect ? 'vertex' : 'free')
+    }
+    setFloating({ canvas: out, x: b.x, y: b.y, quad: rectQuad(b.w, b.h), base, mesh })
   }
   /** Change the floating quad (relative to its x,y). */
-  const setQuad = (q: Pt[]) => {
+  const setQuad = (q: Pt[], from?: { q0: Pt[]; dst0: Pt[] | null }) => {
     const f = floatingRef.current
-    if (f) setFloating({ ...f, quad: q })
+    if (!f) return
+    // moved vertices ride along with the frame
+    const dst0 = from ? from.dst0 : f.mesh?.dst ?? null
+    const mesh = f.mesh && dst0 ? { ...f.mesh, dst: dst0.map(quadToQuad(from ? from.q0 : quadOf(f), q)) } : f.mesh
+    setFloating({ ...f, quad: q, mesh })
   }
+  const resetTransform = () => {
+    const f = floatingRef.current
+    if (f) setFloating({ ...f, quad: rectQuad(f.canvas.width, f.canvas.height), mesh: f.mesh && { ...f.mesh, dst: null } })
+  }
+  const setQuadFrom = (q: Pt[], from: { q0: Pt[]; dst0: Pt[] | null }) => setQuad(q, from)
   /** Handle drag for the free transform. ``p`` is the pointer in image px. */
   const dragHandle = (p: Pt, e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
     const d = xfDrag.current
@@ -940,6 +1113,13 @@ export default function ImageEditor({
     if (!d || !f) return
     const P: Pt = [p[0] - f.x, p[1] - f.y]
     const q0 = d.q0
+    if (d.kind === 'vertex') {
+      const dst = [...(d.dst0 ?? meshDst(f)!)]
+      dst[d.i] = [d.dst0![d.i][0] + P[0] - d.p0[0], d.dst0![d.i][1] + P[1] - d.p0[1]]
+      return setFloating({ ...f, mesh: { ...f.mesh!, dst } })
+    }
+    const from = { q0, dst0: d.dst0 && f.mesh?.dst ? d.dst0 : null }
+    const setQuad = (q: Pt[]) => setQuadFrom(q, from)
     const distort = xfMode === 'distort' || e.ctrlKey || e.metaKey
     const delta: Pt = [P[0] - d.p0[0], P[1] - d.p0[1]]
     if (d.kind === 'rotate') {
@@ -979,6 +1159,23 @@ export default function ImageEditor({
       }),
     )
   }
+  // Preview of vertex-warped pixels (reduced resolution for big areas; full on apply).
+  useEffect(() => {
+    const el = meshCanvasRef.current
+    const f = floating
+    if (!el || !f?.mesh?.dst) return
+    const bb = floatBox(f)
+    const bw = Math.max(1, bb.x1 - bb.x0)
+    const bh = Math.max(1, bb.y1 - bb.y0)
+    const k = Math.min(1, Math.sqrt(250000 / (bw * bh)))
+    const out = warpMesh(f.canvas, f.mesh.src, f.mesh.dst, bb.x0, bb.y0, bw, bh, k, prefs.xfSmooth)
+    el.width = out.width
+    el.height = out.height
+    const ctx = ctx2d(el)
+    ctx.clearRect(0, 0, el.width, el.height)
+    ctx.drawImage(out, 0, 0)
+  }, [floating, prefs.xfSmooth])
+
   /** CSS matrix3d that shows the floating canvas on its quad (element px = image px × fit). */
   const quadCss = (f: Floating) => {
     const [A, B, C, D, E, F, G, H] = homography(f.canvas.width, f.canvas.height, quadOf(f))
@@ -1633,9 +1830,27 @@ export default function ImageEditor({
                       transform: floating.quad ? quadCss(floating) : undefined,
                       transformOrigin: '0 0',
                       outline: floating.quad ? 'none' : undefined,
+                      visibility: floating.mesh?.dst ? 'hidden' : undefined,
                     }}
                   />
                 )}
+                {floating?.mesh?.dst && (() => {
+                  const bb = floatBox(floating)
+                  return (
+                    <canvas
+                      ref={meshCanvasRef}
+                      className="ie-floating"
+                      style={{
+                        left: pct(floating.x + bb.x0, size.w),
+                        top: pct(floating.y + bb.y0, size.h),
+                        width: pct(Math.max(1, bb.x1 - bb.x0), size.w),
+                        height: pct(Math.max(1, bb.y1 - bb.y0), size.h),
+                        outline: 'none',
+                        imageRendering: scale >= 2 || !prefs.xfSmooth ? 'pixelated' : undefined,
+                      }}
+                    />
+                  )
+                })()}
                 {floating?.quad && (() => {
                   const q = floating.quad.map(([x, y]) => [floating.x + x, floating.y + y] as Pt)
                   const mid = (i: number): Pt => [(q[i][0] + q[(i + 1) % 4][0]) / 2, (q[i][1] + q[(i + 1) % 4][1]) / 2]
@@ -1645,15 +1860,15 @@ export default function ImageEditor({
                   const len = Math.hypot(t[0] - c[0], t[1] - c[1]) || 1
                   const rk: Pt = [t[0] + ((t[0] - c[0]) / len) * (28 / scale), t[1] + ((t[1] - c[1]) / len) * (28 / scale)]
                   const r = 5 / scale
-                  const start = (kind: 'corner' | 'edge' | 'rotate', i: number) => (e: ReactPointerEvent) => {
+                  const start = (kind: 'corner' | 'edge' | 'rotate' | 'vertex', i: number) => (e: ReactPointerEvent) => {
                     if (e.button !== 0) return
                     e.stopPropagation()
                     e.preventDefault()
                     ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
                     const [px, py] = toPixel(e)
-                    xfDrag.current = { id: e.pointerId, kind, i, q0: quadOf(floating), p0: [px - floating.x, py - floating.y] }
+                    xfDrag.current = { id: e.pointerId, kind, i, q0: quadOf(floating), p0: [px - floating.x, py - floating.y], dst0: meshDst(floating) }
                   }
-                  const handlers = (kind: 'corner' | 'edge' | 'rotate', i: number) => ({
+                  const handlers = (kind: 'corner' | 'edge' | 'rotate' | 'vertex', i: number) => ({
                     onPointerDown: start(kind, i),
                     onPointerMove: (e: ReactPointerEvent) => {
                       if (xfDrag.current?.id !== e.pointerId) return
@@ -1663,12 +1878,38 @@ export default function ImageEditor({
                     onPointerUp: (e: ReactPointerEvent) => {
                       if (xfDrag.current?.id !== e.pointerId) return
                       e.stopPropagation()
+                      // after moving vertices the frame becomes their bounding box again
+                      const d = xfDrag.current
                       xfDrag.current = null
+                      const f = floatingRef.current
+                      if (d.kind === 'vertex' && f?.mesh?.dst) {
+                        const bb = quadBox(f.mesh.dst)
+                        setFloating({ ...f, quad: [[bb.x0, bb.y0], [bb.x1, bb.y0], [bb.x1, bb.y1], [bb.x0, bb.y1]] })
+                      }
                     },
                   })
+                  const md = meshDst(floating)?.map(([x, y]) => [floating.x + x, floating.y + y] as Pt)
+                  if (xfMode === 'vertex' && md)
+                    return (
+                      <svg className="ie-xf" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                        <polygon points={md.map((p) => p.join(',')).join(' ')} vectorEffect="non-scaling-stroke" />
+                        {md.map((p, i) => (
+                          <circle
+                            key={i}
+                            cx={p[0]}
+                            cy={p[1]}
+                            r={r * 1.1}
+                            className="ie-xf-h vertex"
+                            vectorEffect="non-scaling-stroke"
+                            {...handlers('vertex', i)}
+                          />
+                        ))}
+                      </svg>
+                    )
                   return (
                     <svg className="ie-xf" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
                       <polygon points={q.map((p) => p.join(',')).join(' ')} vectorEffect="non-scaling-stroke" />
+                      {md && <polygon points={md.map((p) => p.join(',')).join(' ')} className="ie-xf-shape" vectorEffect="non-scaling-stroke" />}
                       <line x1={t[0]} y1={t[1]} x2={rk[0]} y2={rk[1]} vectorEffect="non-scaling-stroke" />
                       <circle cx={rk[0]} cy={rk[1]} r={r * 1.2} className="ie-xf-rot" vectorEffect="non-scaling-stroke" {...handlers('rotate', 0)}>
                         <title>드래그해서 회전 (Shift: 15° 단위)</title>
@@ -1981,7 +2222,7 @@ export default function ImageEditor({
                 <div className="pe-label">
                   {floating.base ? '자유 변형' : '붙여넣은 이미지'} (
                   {(() => {
-                    const bb = quadBox(quadOf(floating))
+                    const bb = floatBox(floating)
                     return `${Math.round(bb.x1 - bb.x0)}×${Math.round(bb.y1 - bb.y0)}`
                   })()}
                   )
@@ -2001,6 +2242,15 @@ export default function ImageEditor({
                 {floating.quad && (
                   <>
                     <div className="row wrap">
+                      {floating.mesh && (
+                        <button
+                          className={`chip ${xfMode === 'vertex' ? 'active' : ''}`}
+                          onClick={() => setXfMode('vertex')}
+                          title="선택한 다각형의 꼭짓점을 하나씩 잡아 늘리기 (주변만 자연스럽게 따라 늘어남)"
+                        >
+                          ✦ 꼭짓점 이동
+                        </button>
+                      )}
                       <button className={`chip ${xfMode === 'free' ? 'active' : ''}`} onClick={() => setXfMode('free')} title="모서리·변: 크기, 바깥 동그라미: 회전">
                         ⤡ 크기·회전
                       </button>
@@ -2013,7 +2263,7 @@ export default function ImageEditor({
                       <button className="chip" onClick={() => flipFloating(false)}>⇅ 상하 뒤집기</button>
                       <button className="chip" onClick={() => rotateFloating(-90)}>⟲ 90°</button>
                       <button className="chip" onClick={() => rotateFloating(90)}>⟳ 90°</button>
-                      <button className="chip" onClick={() => setQuad(rectQuad(floating.canvas.width, floating.canvas.height))}>↺ 원래대로</button>
+                      <button className="chip" onClick={resetTransform}>↺ 원래대로</button>
                     </div>
                     <label className="check">
                       <input type="checkbox" checked={prefs.xfSmooth} onChange={(e) => setPrefs({ xfSmooth: e.target.checked })} />
@@ -2026,7 +2276,9 @@ export default function ImageEditor({
                   <button onClick={cancelFloating}>취소 (Esc)</button>
                 </div>
                 <span className="muted">
-                  {floating.quad
+                  {floating.quad && xfMode === 'vertex'
+                    ? '다각형의 꼭짓점(동그라미)을 잡아 끌면 그 꼭짓점 쪽만 늘어나거나 줄어듭니다. 안쪽 드래그·방향키로 이동. '
+                    : floating.quad
                     ? '모서리: 크기 (Shift 비율 유지, Alt 가운데 기준) · 변: 한 방향 크기 · 위쪽 동그라미: 회전 (Shift 15°) · 왜곡 모드 또는 Ctrl+드래그: 꼭짓점/변을 따로 움직여 왜곡·원근. 안쪽 드래그·방향키로 이동. '
                     : '드래그 또는 방향키(Shift: 10px)로 옮긴 뒤 확정하세요. '}
                   편집 가능 영역 밖은 반영되지 않습니다. 저장하면 자동으로 확정됩니다.
