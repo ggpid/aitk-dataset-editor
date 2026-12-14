@@ -91,8 +91,118 @@ function maskBBox(m: HTMLCanvasElement): Rect | null {
   return x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }
 }
 const rectPts = (r: Rect): Pt[] => [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]
-/** Pixels floating above the image after a paste, until applied (x,y = top-left in image px). */
-type Floating = { canvas: HTMLCanvasElement; x: number; y: number }
+/** Pixels floating above the image after a paste or a free transform, until applied
+ * (x,y = top-left in image px). ``quad`` is where the canvas corners land (TL, TR, BR, BL,
+ * relative to x,y; a plain rectangle when absent). ``base`` is the image before the pixels
+ * were lifted out, restored when the transform is cancelled. */
+type Floating = { canvas: HTMLCanvasElement; x: number; y: number; quad?: Pt[]; base?: HTMLCanvasElement }
+const rectQuad = (w: number, h: number): Pt[] => [[0, 0], [w, 0], [w, h], [0, h]]
+const quadOf = (f: Floating): Pt[] => f.quad ?? rectQuad(f.canvas.width, f.canvas.height)
+const quadBox = (q: Pt[]) => {
+  const xs = q.map((p) => p[0])
+  const ys = q.map((p) => p[1])
+  const x0 = Math.min(...xs)
+  const y0 = Math.min(...ys)
+  return { x0, y0, x1: Math.max(...xs), y1: Math.max(...ys) }
+}
+const centroid = (q: Pt[]): Pt => [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4]
+const rotatePts = (q: Pt[], c: Pt, a: number): Pt[] => {
+  const cos = Math.cos(a)
+  const sin = Math.sin(a)
+  return q.map(([x, y]) => [c[0] + (x - c[0]) * cos - (y - c[1]) * sin, c[1] + (x - c[0]) * sin + (y - c[1]) * cos])
+}
+
+/** Projective map from source pixels (0..w, 0..h) onto quad q (TL, TR, BR, BL):
+ * X = (A s + B t + C) / (G s + H t + 1), Y = (D s + E t + F) / (G s + H t + 1). */
+function homography(w: number, h: number, q: Pt[]): number[] {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3
+  const dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3
+  let a, b, d, e, g, hh
+  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) {
+    // parallelogram: affine
+    a = x1 - x0; b = x3 - x0; d = y1 - y0; e = y3 - y0; g = 0; hh = 0
+  } else {
+    const den = dx1 * dy2 - dx2 * dy1
+    g = (dx3 * dy2 - dx2 * dy3) / den
+    hh = (dx1 * dy3 - dx3 * dy1) / den
+    a = x1 - x0 + g * x1; b = x3 - x0 + hh * x3
+    d = y1 - y0 + g * y1; e = y3 - y0 + hh * y3
+  }
+  return [a / w, b / h, x0, d / w, e / h, y0, g / w, hh / h]
+}
+
+/** Draw ``src`` warped onto the quad ``q`` (absolute image px) over ``dst``. */
+function drawWarped(dst: HTMLCanvasElement, src: HTMLCanvasElement, q: Pt[], smooth: boolean) {
+  const sw = src.width
+  const sh = src.height
+  const M = homography(sw, sh, q)
+  if (!M.every(Number.isFinite)) return
+  const [A, B, C, D, E, F, G, H] = M
+  const ctx = ctx2d(dst)
+  if (Math.abs(G) < 1e-12 && Math.abs(H) < 1e-12) {
+    ctx.save()
+    ctx.imageSmoothingEnabled = smooth
+    ctx.imageSmoothingQuality = 'high'
+    ctx.setTransform(A, D, B, E, C, F)
+    ctx.drawImage(src, 0, 0)
+    ctx.restore()
+    return
+  }
+  // perspective: map every destination pixel back into the source
+  const i0 = E - F * H, i1 = C * H - B, i2 = B * F - C * E
+  const i3 = F * G - D, i4 = A - C * G, i5 = C * D - A * F
+  const i6 = D * H - E * G, i7 = B * G - A * H, i8 = A * E - B * D
+  const bb = quadBox(q)
+  const x0 = Math.max(0, Math.floor(bb.x0))
+  const y0 = Math.max(0, Math.floor(bb.y0))
+  const x1 = Math.min(dst.width, Math.ceil(bb.x1))
+  const y1 = Math.min(dst.height, Math.ceil(bb.y1))
+  if (x1 <= x0 || y1 <= y0) return
+  const bw = x1 - x0
+  const bh = y1 - y0
+  const sd = ctx2d(src).getImageData(0, 0, sw, sh).data
+  const out = new ImageData(bw, bh)
+  const od = out.data
+  for (let py = 0; py < bh; py++) {
+    const Y = y0 + py + 0.5
+    for (let px = 0; px < bw; px++) {
+      const X = x0 + px + 0.5
+      const w = i6 * X + i7 * Y + i8
+      if (Math.abs(w) < 1e-12) continue
+      const s = (i0 * X + i1 * Y + i2) / w
+      const t = (i3 * X + i4 * Y + i5) / w
+      if (!(s >= 0 && t >= 0 && s < sw && t < sh)) continue
+      const o = (py * bw + px) * 4
+      if (!smooth) {
+        const k = ((t | 0) * sw + (s | 0)) * 4
+        od[o] = sd[k]; od[o + 1] = sd[k + 1]; od[o + 2] = sd[k + 2]; od[o + 3] = sd[k + 3]
+        continue
+      }
+      // bilinear with premultiplied alpha
+      const fx = s - 0.5
+      const fy = t - 0.5
+      const ix = Math.floor(fx)
+      const iy = Math.floor(fy)
+      const ax = fx - ix
+      const ay = fy - iy
+      let r = 0, g = 0, b = 0, a = 0
+      for (let j = 0; j < 4; j++) {
+        const cx = Math.min(sw - 1, Math.max(0, ix + (j & 1)))
+        const cy = Math.min(sh - 1, Math.max(0, iy + (j >> 1)))
+        const wt = (j & 1 ? ax : 1 - ax) * (j >> 1 ? ay : 1 - ay)
+        const k = (cy * sw + cx) * 4
+        const al = sd[k + 3] * wt
+        r += sd[k] * al; g += sd[k + 1] * al; b += sd[k + 2] * al; a += al
+      }
+      if (a <= 0) continue
+      od[o] = r / a; od[o + 1] = g / a; od[o + 2] = b / a; od[o + 3] = a
+    }
+  }
+  const tmp = makeCanvas(bw, bh)
+  ctx2d(tmp).putImageData(out, 0, 0)
+  ctx.drawImage(tmp, x0, y0)
+}
 type Rect = { x: number; y: number; w: number; h: number }
 type Snapshot = ImageData
 
@@ -111,6 +221,7 @@ type Prefs = {
   selAA: boolean
   cutFillOn: boolean // cut leaves cutFillColor instead of transparency
   cutFillColor: string
+  xfSmooth: boolean // free transform: smooth resampling (off: nearest, for masks)
   refMode: RefMode // compare: the other image under / over the edited one
   refOpacity: number
   editOpacity: number // display-only opacity of the edited image
@@ -126,6 +237,7 @@ const DEFAULT_PREFS: Prefs = {
   selAA: false,
   cutFillOn: false,
   cutFillColor: '#ffffff',
+  xfSmooth: true,
   refMode: 'under',
   refOpacity: 100,
   editOpacity: 70,
@@ -448,6 +560,9 @@ export default function ImageEditor({
     setFloatingState(f)
   }
   const floatDrag = useRef<{ id: number; sx: number; sy: number; ox: number; oy: number } | null>(null)
+  // free transform handles: 'free' scales/rotates, 'distort' moves corners on their own (Ctrl does it too)
+  const [xfMode, setXfMode] = useState<'free' | 'distort'>('free')
+  const xfDrag = useRef<{ id: number; kind: 'corner' | 'edge' | 'rotate'; i: number; q0: Pt[]; p0: Pt } | null>(null)
   const floatCanvasRef = useRef<HTMLCanvasElement>(null)
   const dimRef = useRef<HTMLCanvasElement>(null)
 
@@ -550,7 +665,7 @@ export default function ImageEditor({
     bump()
   }
   const undo = () => {
-    if (floatingRef.current) return setFloating(null) // first undo drops an unapplied paste
+    if (floatingRef.current) return cancelFloating() // first undo drops an unapplied paste / transform
     if (hIndex.current > 0) restore(hIndex.current - 1)
   }
   const redo = () => !floatingRef.current && hIndex.current < history.current.length - 1 && restore(hIndex.current + 1)
@@ -695,7 +810,9 @@ export default function ImageEditor({
   const centre = (horizontal: boolean) => {
     const f = floatingRef.current
     if (f) {
-      const d = centreOffset({ x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height }, horizontal)
+      const bb = quadBox(quadOf(f))
+      const box = { x: Math.round(f.x + bb.x0), y: Math.round(f.y + bb.y0), w: Math.round(bb.x1 - bb.x0), h: Math.round(bb.y1 - bb.y0) }
+      const d = centreOffset(box, horizontal)
       return setFloating(horizontal ? { ...f, x: f.x + d } : { ...f, y: f.y + d })
     }
     const m = selRef.current?.mask
@@ -748,7 +865,7 @@ export default function ImageEditor({
     const c = canvasRef.current!
     const x = Math.min(Math.max(0, clip.x), Math.max(0, c.width - clip.canvas.width))
     const y = Math.min(Math.max(0, clip.y), Math.max(0, c.height - clip.canvas.height))
-    setFloating({ canvas: clip.canvas, x, y })
+    setFloating({ canvas: clip.canvas, x, y, quad: rectQuad(clip.canvas.width, clip.canvas.height) })
   }
   const copyAndFloat = () => {
     if (copySel(true)) paste()
@@ -758,9 +875,126 @@ export default function ImageEditor({
     const f = floatingRef.current
     if (!f) return
     const next = copyOfCanvas()
-    ctx2d(next).drawImage(f.canvas, f.x, f.y)
+    if (f.quad) drawWarped(next, f.canvas, f.quad.map(([x, y]) => [f.x + x, f.y + y] as Pt), prefsRef.current.xfSmooth)
+    else ctx2d(next).drawImage(f.canvas, f.x, f.y)
     setFloating(null)
     commitMasked(next, false)
+  }
+  /** Drop the floating pixels; a lifted selection goes back where it was. */
+  const cancelFloating = () => {
+    const f = floatingRef.current
+    if (!f) return
+    if (f.base) {
+      const ctx = ctx2d(canvasRef.current!)
+      ctx.save()
+      ctx.globalCompositeOperation = 'copy'
+      ctx.drawImage(f.base, 0, 0)
+      ctx.restore()
+      bump()
+    }
+    setFloating(null)
+  }
+  /** Free transform: lift the selected pixels (inside the editable area) into a floating
+   * layer with handles. The hole is transparent, or the cut colour when that option is on. */
+  const transformSel = () => {
+    if (floatingRef.current) return
+    const c = canvasRef.current!
+    const m = selRef.current ? editMask(true) : null
+    if (!m) return toast('먼저 사각형/다각형으로 영역을 선택하세요.', 'info')
+    const b = maskBBox(m)
+    if (!b) return toast('선택된 픽셀이 없습니다.', 'info')
+    const out = makeCanvas(b.w, b.h)
+    const o = ctx2d(out)
+    o.drawImage(c, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h)
+    o.globalCompositeOperation = 'destination-in'
+    o.drawImage(m, -b.x, -b.y)
+    const base = copyOfCanvas()
+    const p = prefsRef.current
+    const ctx = ctx2d(c)
+    ctx.save()
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.drawImage(m, 0, 0)
+    if (p.cutFillOn) {
+      const fill = makeCanvas(c.width, c.height)
+      const fctx = ctx2d(fill)
+      fctx.fillStyle = p.cutFillColor
+      fctx.fillRect(0, 0, c.width, c.height)
+      fctx.globalCompositeOperation = 'destination-in'
+      fctx.drawImage(m, 0, 0)
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.drawImage(fill, 0, 0)
+    }
+    ctx.restore()
+    bump()
+    setFloating({ canvas: out, x: b.x, y: b.y, quad: rectQuad(b.w, b.h), base })
+  }
+  /** Change the floating quad (relative to its x,y). */
+  const setQuad = (q: Pt[]) => {
+    const f = floatingRef.current
+    if (f) setFloating({ ...f, quad: q })
+  }
+  /** Handle drag for the free transform. ``p`` is the pointer in image px. */
+  const dragHandle = (p: Pt, e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    const d = xfDrag.current
+    const f = floatingRef.current
+    if (!d || !f) return
+    const P: Pt = [p[0] - f.x, p[1] - f.y]
+    const q0 = d.q0
+    const distort = xfMode === 'distort' || e.ctrlKey || e.metaKey
+    const delta: Pt = [P[0] - d.p0[0], P[1] - d.p0[1]]
+    if (d.kind === 'rotate') {
+      const c = centroid(q0)
+      let a = Math.atan2(P[1] - c[1], P[0] - c[0]) - Math.atan2(d.p0[1] - c[1], d.p0[0] - c[0])
+      if (e.shiftKey) a = Math.round(a / (Math.PI / 12)) * (Math.PI / 12)
+      return setQuad(rotatePts(q0, c, a))
+    }
+    if (distort) {
+      const q = q0.map((pt) => [...pt] as Pt)
+      const idx = d.kind === 'corner' ? [d.i] : [d.i, (d.i + 1) % 4]
+      for (const i of idx) q[i] = [q0[i][0] + delta[0], q0[i][1] + delta[1]]
+      return setQuad(q)
+    }
+    // scale along the box's own axes (exact for rectangles / parallelograms)
+    const u: Pt = [q0[1][0] - q0[0][0], q0[1][1] - q0[0][1]]
+    const v: Pt = [q0[3][0] - q0[0][0], q0[3][1] - q0[0][1]]
+    const det = u[0] * v[1] - u[1] * v[0]
+    if (Math.abs(det) < 1e-9) return
+    const toUV = (x: number, y: number): Pt => [(x * v[1] - y * v[0]) / det, (u[0] * y - u[1] * x) / det]
+    const mid = (i: number, j: number): Pt => [(q0[i][0] + q0[j][0]) / 2, (q0[i][1] + q0[j][1]) / 2]
+    const handle: Pt = d.kind === 'corner' ? q0[d.i] : mid(d.i, (d.i + 1) % 4)
+    const anchor: Pt = e.altKey ? centroid(q0) : d.kind === 'corner' ? q0[(d.i + 2) % 4] : mid((d.i + 2) % 4, (d.i + 3) % 4)
+    const h0 = toUV(handle[0] - anchor[0], handle[1] - anchor[1])
+    const h1 = toUV(handle[0] + delta[0] - anchor[0], handle[1] + delta[1] - anchor[1])
+    let fu = d.kind === 'edge' && d.i % 2 === 0 ? 1 : Math.abs(h0[0]) > 1e-9 ? h1[0] / h0[0] : 1
+    let fv = d.kind === 'edge' && d.i % 2 === 1 ? 1 : Math.abs(h0[1]) > 1e-9 ? h1[1] / h0[1] : 1
+    if (e.shiftKey) {
+      if (d.kind === 'corner') fu = fv = Math.abs(fu) > Math.abs(fv) ? fu : fv
+      else if (d.i % 2 === 0) fu = fv
+      else fv = fu
+    }
+    setQuad(
+      q0.map(([x, y]) => {
+        const [a, b] = toUV(x - anchor[0], y - anchor[1])
+        return [anchor[0] + a * fu * u[0] + b * fv * v[0], anchor[1] + a * fu * u[1] + b * fv * v[1]] as Pt
+      }),
+    )
+  }
+  /** CSS matrix3d that shows the floating canvas on its quad (element px = image px × fit). */
+  const quadCss = (f: Floating) => {
+    const [A, B, C, D, E, F, G, H] = homography(f.canvas.width, f.canvas.height, quadOf(f))
+    const k = fit
+    const m = [A, D, 0, G / k, B, E, 0, H / k, 0, 0, 1, 0, C * k, F * k, 0, 1]
+    return m.every(Number.isFinite) ? `matrix3d(${m.join(',')})` : undefined
+  }
+  const flipFloating = (horizontal: boolean) => {
+    const f = floatingRef.current
+    if (!f) return
+    const q = quadOf(f)
+    setQuad(horizontal ? [q[1], q[0], q[3], q[2]] : [q[3], q[2], q[1], q[0]])
+  }
+  const rotateFloating = (deg: number) => {
+    const f = floatingRef.current
+    if (f) setQuad(rotatePts(quadOf(f), centroid(quadOf(f)), (deg * Math.PI) / 180))
   }
 
   // Show the floating pixels.
@@ -1161,7 +1395,7 @@ export default function ImageEditor({
   }
   const close = () => {
     if (poly) return setPoly(null) // Esc cancels the polygon being drawn first
-    if (floatingRef.current) return setFloating(null) // ...or an unapplied paste
+    if (floatingRef.current) return cancelFloating() // ...or an unapplied paste / transform
     leave(() => onClose(item.path))
   }
 
@@ -1226,6 +1460,7 @@ export default function ImageEditor({
       const order: RefMode[] = ['under', 'over', 'off']
       setPrefs({ refMode: order[(order.indexOf(prefs.refMode) + 1) % order.length] })
     } else if (k === 'a') setAreaEditing((v) => !v)
+    else if (k === 't' && selRef.current && !floatingRef.current) transformSel()
     else if (k === 'm') setTool('rect')
     else if (k === 'l') setTool('lasso')
     else if (k === 'b') setTool('brush')
@@ -1394,10 +1629,80 @@ export default function ImageEditor({
                       top: pct(floating.y, size.h),
                       width: pct(floating.canvas.width, size.w),
                       height: pct(floating.canvas.height, size.h),
-                      imageRendering: scale >= 2 ? 'pixelated' : undefined,
+                      imageRendering: scale >= 2 || !prefs.xfSmooth ? 'pixelated' : undefined,
+                      transform: floating.quad ? quadCss(floating) : undefined,
+                      transformOrigin: '0 0',
+                      outline: floating.quad ? 'none' : undefined,
                     }}
                   />
                 )}
+                {floating?.quad && (() => {
+                  const q = floating.quad.map(([x, y]) => [floating.x + x, floating.y + y] as Pt)
+                  const mid = (i: number): Pt => [(q[i][0] + q[(i + 1) % 4][0]) / 2, (q[i][1] + q[(i + 1) % 4][1]) / 2]
+                  // rotation knob: beyond the top edge, away from the centre
+                  const c = centroid(q)
+                  const t = mid(0)
+                  const len = Math.hypot(t[0] - c[0], t[1] - c[1]) || 1
+                  const rk: Pt = [t[0] + ((t[0] - c[0]) / len) * (28 / scale), t[1] + ((t[1] - c[1]) / len) * (28 / scale)]
+                  const r = 5 / scale
+                  const start = (kind: 'corner' | 'edge' | 'rotate', i: number) => (e: ReactPointerEvent) => {
+                    if (e.button !== 0) return
+                    e.stopPropagation()
+                    e.preventDefault()
+                    ;(e.currentTarget as Element).setPointerCapture(e.pointerId)
+                    const [px, py] = toPixel(e)
+                    xfDrag.current = { id: e.pointerId, kind, i, q0: quadOf(floating), p0: [px - floating.x, py - floating.y] }
+                  }
+                  const handlers = (kind: 'corner' | 'edge' | 'rotate', i: number) => ({
+                    onPointerDown: start(kind, i),
+                    onPointerMove: (e: ReactPointerEvent) => {
+                      if (xfDrag.current?.id !== e.pointerId) return
+                      e.stopPropagation()
+                      dragHandle(toPixel(e), e)
+                    },
+                    onPointerUp: (e: ReactPointerEvent) => {
+                      if (xfDrag.current?.id !== e.pointerId) return
+                      e.stopPropagation()
+                      xfDrag.current = null
+                    },
+                  })
+                  return (
+                    <svg className="ie-xf" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                      <polygon points={q.map((p) => p.join(',')).join(' ')} vectorEffect="non-scaling-stroke" />
+                      <line x1={t[0]} y1={t[1]} x2={rk[0]} y2={rk[1]} vectorEffect="non-scaling-stroke" />
+                      <circle cx={rk[0]} cy={rk[1]} r={r * 1.2} className="ie-xf-rot" vectorEffect="non-scaling-stroke" {...handlers('rotate', 0)}>
+                        <title>드래그해서 회전 (Shift: 15° 단위)</title>
+                      </circle>
+                      {[0, 1, 2, 3].map((i) => {
+                        const m = mid(i)
+                        return (
+                          <rect
+                            key={`e${i}`}
+                            x={m[0] - r * 0.8}
+                            y={m[1] - r * 0.8}
+                            width={r * 1.6}
+                            height={r * 1.6}
+                            className="ie-xf-h"
+                            vectorEffect="non-scaling-stroke"
+                            {...handlers('edge', i)}
+                          />
+                        )
+                      })}
+                      {q.map((p, i) => (
+                        <rect
+                          key={`c${i}`}
+                          x={p[0] - r}
+                          y={p[1] - r}
+                          width={r * 2}
+                          height={r * 2}
+                          className="ie-xf-h corner"
+                          vectorEffect="non-scaling-stroke"
+                          {...handlers('corner', i)}
+                        />
+                      ))}
+                    </svg>
+                  )
+                })()}
                 {areaInv && (
                   <div className="ie-area-dim" style={{ left: pct(area.l, 1), top: pct(area.t, 1), width: pct(area.r - area.l, 1), height: pct(area.b - area.t, 1) }} />
                 )}
@@ -1673,7 +1978,14 @@ export default function ImageEditor({
 
             {floating && (
               <div className="pe-group small ie-floatbox">
-                <div className="pe-label">붙여넣은 이미지 ({floating.canvas.width}×{floating.canvas.height})</div>
+                <div className="pe-label">
+                  {floating.base ? '자유 변형' : '붙여넣은 이미지'} (
+                  {(() => {
+                    const bb = quadBox(quadOf(floating))
+                    return `${Math.round(bb.x1 - bb.x0)}×${Math.round(bb.y1 - bb.y0)}`
+                  })()}
+                  )
+                </div>
                 <div className="ie-area-grid">
                   <label>
                     X <input type="number" value={floating.x} onChange={(e) => Number.isFinite(+e.target.value) && setFloating({ ...floating, x: Math.round(+e.target.value) })} />
@@ -1686,11 +1998,39 @@ export default function ImageEditor({
                   <button className="chip" onClick={() => centre(true)}>⇔ 가로 가운데</button>
                   <button className="chip" onClick={() => centre(false)}>⇕ 세로 가운데</button>
                 </div>
+                {floating.quad && (
+                  <>
+                    <div className="row wrap">
+                      <button className={`chip ${xfMode === 'free' ? 'active' : ''}`} onClick={() => setXfMode('free')} title="모서리·변: 크기, 바깥 동그라미: 회전">
+                        ⤡ 크기·회전
+                      </button>
+                      <button className={`chip ${xfMode === 'distort' ? 'active' : ''}`} onClick={() => setXfMode('distort')} title="꼭짓점·변을 따로 움직여 왜곡/원근 (Ctrl+드래그도 동일)">
+                        ◇ 왜곡·원근
+                      </button>
+                    </div>
+                    <div className="row wrap">
+                      <button className="chip" onClick={() => flipFloating(true)}>⇋ 좌우 뒤집기</button>
+                      <button className="chip" onClick={() => flipFloating(false)}>⇅ 상하 뒤집기</button>
+                      <button className="chip" onClick={() => rotateFloating(-90)}>⟲ 90°</button>
+                      <button className="chip" onClick={() => rotateFloating(90)}>⟳ 90°</button>
+                      <button className="chip" onClick={() => setQuad(rectQuad(floating.canvas.width, floating.canvas.height))}>↺ 원래대로</button>
+                    </div>
+                    <label className="check">
+                      <input type="checkbox" checked={prefs.xfSmooth} onChange={(e) => setPrefs({ xfSmooth: e.target.checked })} />
+                      부드럽게 보간 (끄면 픽셀 유지 · 마스크용)
+                    </label>
+                  </>
+                )}
                 <div className="row wrap">
                   <button className="primary" onClick={commitFloating}>확정 (Enter)</button>
-                  <button onClick={() => setFloating(null)}>취소 (Esc)</button>
+                  <button onClick={cancelFloating}>취소 (Esc)</button>
                 </div>
-                <span className="muted">드래그 또는 방향키(Shift: 10px)로 옮긴 뒤 확정하세요. 편집 가능 영역 밖은 반영되지 않습니다. 저장하면 자동으로 확정됩니다.</span>
+                <span className="muted">
+                  {floating.quad
+                    ? '모서리: 크기 (Shift 비율 유지, Alt 가운데 기준) · 변: 한 방향 크기 · 위쪽 동그라미: 회전 (Shift 15°) · 왜곡 모드 또는 Ctrl+드래그: 꼭짓점/변을 따로 움직여 왜곡·원근. 안쪽 드래그·방향키로 이동. '
+                    : '드래그 또는 방향키(Shift: 10px)로 옮긴 뒤 확정하세요. '}
+                  편집 가능 영역 밖은 반영되지 않습니다. 저장하면 자동으로 확정됩니다.
+                </span>
               </div>
             )}
             {!floating && (sel || tool === 'rect') && (() => {
@@ -1767,6 +2107,9 @@ export default function ImageEditor({
                   </button>
                   <button className="chip" onClick={copyAndFloat} title="복사해서 바로 띄운 뒤 드래그로 옮기기">
                     복사해서 이동
+                  </button>
+                  <button className="chip" onClick={transformSel} title="선택한 부분을 띄워서 크기·회전·왜곡 (T)">
+                    ⤡ 자유 변형 (T)
                   </button>
                 </div>
                 <label className="check">

@@ -2052,3 +2052,33 @@ main > .spinner {
 .ie-stage .ie-zoom-btns {
   cursor: default;
 }
+/* free transform handles */
+.ie-xf {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 6;
+}
+.ie-xf polygon,
+.ie-xf line {
+  fill: none;
+  stroke: #ffeb3b;
+  stroke-width: 1px;
+}
+.ie-xf-h,
+.ie-xf-rot {
+  fill: #fff;
+  stroke: #222;
+  stroke-width: 1px;
+  pointer-events: all;
+  cursor: move;
+}
+.ie-xf-h.corner {
+  cursor: nwse-resize;
+}
+.ie-xf-rot {
+  cursor: grab;
+}
