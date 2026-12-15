@@ -431,6 +431,7 @@ class AlphaMaskPreviewBody(BaseModel):
     edge_px: int = 0  # > 0: only the boundary, this many px thick
     edge_pos: Literal["inside", "center", "outside"] = "inside"
     overlay_opacity: float | None = None  # 0..1: preview the mask laid over the source
+    alpha_mode: Literal["threshold", "source"] = "threshold"  # source: keep the original alpha
 
 
 @app.post("/api/datasets/{name}/alpha-mask/preview")
@@ -440,6 +441,7 @@ async def alpha_mask_preview(name: str, body: AlphaMaskPreviewBody):
         max(0, min(255, body.threshold)), max(-128, min(128, body.grow_px)),
         body.opaque_color, body.transparent_color, max(0, min(64, body.edge_px)), body.edge_pos,
         None if body.overlay_opacity is None else max(0.0, min(1.0, body.overlay_opacity)),
+        body.alpha_mode == "source",
     )
     return Response(png, media_type="image/png", headers={
         "X-Mask-Cover": str(info["cover"]),
@@ -459,6 +461,7 @@ class AlphaMaskBody(BaseModel):
     edge_px: int = 0
     edge_pos: Literal["inside", "center", "outside"] = "inside"
     overlay_opacity: float | None = None  # 0..1: save the source with the mask laid over it
+    alpha_mode: Literal["threshold", "source"] = "threshold"  # source: keep the original alpha
 
 
 def _output_names(s: DatasetStore, *names: str | None) -> list[str]:
@@ -484,6 +487,7 @@ def make_alpha_masks(name: str, body: AlphaMaskBody):
                 max(0, min(255, body.threshold)), max(-128, min(128, body.grow_px)), body.include_flips,
                 body.opaque_color, body.transparent_color, max(0, min(64, body.edge_px)), body.edge_pos, j,
                 None if body.overlay_opacity is None else max(0.0, min(1.0, body.overlay_opacity)),
+                body.alpha_mode == "source",
             ),
         )
     )

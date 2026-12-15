@@ -138,3 +138,38 @@ def test_alpha_mask_overlay_output(env):
     res = client.post("/api/datasets/ovl/alpha-mask/preview", json={"path": "a.png"})
     with Image.open(__import__("io").BytesIO(res.content)) as p:
         assert p.size == (20, 10)  # source | mask
+
+
+def test_alpha_mask_source_alpha(env):
+    client, aitk = env
+    d = aitk / "datasets" / "soft"
+    d.mkdir(parents=True)
+    im = Image.new("RGBA", (4, 1), (200, 50, 50, 0))
+    for x, a in enumerate((0, 10, 128, 255)):
+        im.putpixel((x, 0), (200, 50, 50, a))
+    im.save(d / "a.png")
+
+    # white over black with the source alpha: grayscale = alpha (no threshold)
+    r = wait(client, client.post("/api/datasets/soft/alpha-mask", json={"name": "soft_m", "alpha_mode": "source", "threshold": 200}))
+    assert r["made"] == 1
+    m = Image.open(aitk / "datasets" / "soft_m" / "a.png")
+    assert m.mode == "L" and list(m.getdata()) == [0, 10, 128, 255]
+
+    # white over transparent: white with the source alpha
+    wait(client, client.post("/api/datasets/soft/alpha-mask", json={
+        "name": "soft_t", "alpha_mode": "source", "transparent_color": "#00000000"}))
+    m = Image.open(aitk / "datasets" / "soft_t" / "a.png")
+    assert m.mode == "RGBA" and list(m.getdata()) == [(0, 0, 0, 0), (255, 255, 255, 10), (255, 255, 255, 128), (255, 255, 255, 255)]
+
+    # red over blue: blended by alpha
+    wait(client, client.post("/api/datasets/soft/alpha-mask", json={
+        "name": "soft_c", "alpha_mode": "source", "opaque_color": "#ff0000", "transparent_color": "#0000ff"}))
+    m = Image.open(aitk / "datasets" / "soft_c" / "a.png")
+    assert m.mode == "RGB" and m.getpixel((2, 0)) == (128, 0, 127) and m.getpixel((3, 0)) == (255, 0, 0)
+
+    # threshold mode unchanged
+    wait(client, client.post("/api/datasets/soft/alpha-mask", json={"name": "soft_h"}))
+    assert list(Image.open(aitk / "datasets" / "soft_h" / "a.png").getdata()) == [0, 0, 255, 255]
+
+    p = client.post("/api/datasets/soft/alpha-mask/preview", json={"path": "a.png", "alpha_mode": "source"})
+    assert p.status_code == 200 and float(p.headers["X-Mask-Cover"]) > 0

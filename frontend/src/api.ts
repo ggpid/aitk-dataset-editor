@@ -486,6 +486,7 @@ export const api = {
     name: string,
     body: {
       path: string
+      alpha_mode: 'threshold' | 'source'
       threshold: number
       grow_px: number
       opaque_color: string
@@ -522,6 +523,7 @@ export const api = {
     body: {
       name: string
       preview_name: string | null
+      alpha_mode: 'threshold' | 'source'
       threshold: number
       grow_px: number
       include_flips: boolean

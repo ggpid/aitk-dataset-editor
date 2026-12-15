@@ -9,6 +9,7 @@ const PREFS_KEY = 'aitk-editor.alphamask'
 type EdgePos = 'inside' | 'center' | 'outside'
 
 interface Prefs {
+  alpha_mode: 'threshold' | 'source' // split at a threshold, or keep the source alpha as is
   threshold: number
   grow_px: number
   opaque_color: string // "#rrggbbaa"
@@ -19,6 +20,7 @@ interface Prefs {
 }
 
 const DEFAULTS: Prefs = {
+  alpha_mode: 'threshold',
   threshold: 16,
   grow_px: 0,
   opaque_color: '#ffffffff',
@@ -36,11 +38,12 @@ const EDGE_POSITIONS: [EdgePos, string, string][] = [
 
 /** What the API takes: edge_px 0 = whole area. */
 const shapeParams = (p: Prefs) => ({
+  alpha_mode: p.alpha_mode,
   threshold: p.threshold,
   grow_px: p.grow_px,
   opaque_color: p.opaque_color,
   transparent_color: p.transparent_color,
-  edge_px: p.shape === 'edge' ? p.edge_width : 0,
+  edge_px: p.shape === 'edge' && p.alpha_mode === 'threshold' ? p.edge_width : 0,
   edge_pos: p.edge_pos,
 })
 
@@ -187,8 +190,7 @@ export default function AlphaMaskDialog({
   const finalName = previewName(outName)
   const finalPreview = previewName(previewDs)
   const count = info ? (includeFlips ? info.images : info.images - info.flips) : 0
-  const canSubmit =
-    count > 0 && !invalid(finalName) && (!withPreview || (!invalid(finalPreview) && finalPreview !== finalName))
+  const canSubmit = count > 0 && !invalid(finalName) && (!withPreview || (!invalid(finalPreview) && finalPreview !== finalName))
 
   const submit = async () => {
     if (!canSubmit || saving) return
@@ -269,35 +271,63 @@ export default function AlphaMaskDialog({
       >
         <h3>불투명 영역 마스크 데이터셋 생성</h3>
         <div className="small">
-          <b>{name}</b> 의 각 이미지에서 불투명한 부분과 투명한 부분을 각각 지정한 색(기본: 흰색 / 검은색)으로 칠한 마스크 PNG 를 같은 이름으로 만듭니다
-          (ai-toolkit <code>mask_path</code> 용).{' '}
-          {info ? <>이미지 {count}개 대상.</> : <Spinner />}
+          <b>{name}</b> 의 각 이미지에서 불투명한 부분과 투명한 부분을 각각 지정한 색(기본: 흰색 / 검은색)으로 칠한 마스크 PNG 를
+          같은 이름으로 만듭니다 (ai-toolkit <code>mask_path</code> 용). {info ? <>이미지 {count}개 대상.</> : <Spinner />}
         </div>
         <div className="mask-body">
           <div className="mask-params">
-            <label className="mask-param">
-              <span>
-                알파 임계값 <span className="muted small">이 값보다 큰 알파를 불투명으로 간주 (0~255)</span>
-              </span>
-              <div className="row">
-                <input
-                  type="range"
-                  min={0}
-                  max={254}
-                  value={prefs.threshold}
-                  onChange={(e) => setPrefs((p) => ({ ...p, threshold: +e.target.value }))}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={254}
-                  value={prefs.threshold}
-                  onChange={(e) =>
-                    setPrefs((p) => ({ ...p, threshold: Math.max(0, Math.min(254, Math.round(+e.target.value || 0))) }))
-                  }
-                />
+            <div className="mask-param">
+              <span>투명도 처리</span>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={prefs.alpha_mode === 'threshold' ? 'active' : ''}
+                  onClick={() => setPrefs((p) => ({ ...p, alpha_mode: 'threshold' }))}
+                  title="알파가 임계값보다 크면 불투명 색, 아니면 투명 영역 색 (두 가지 값만)"
+                >
+                  임계값으로 나누기
+                </button>
+                <button
+                  type="button"
+                  className={prefs.alpha_mode === 'source' ? 'active' : ''}
+                  onClick={() => setPrefs((p) => ({ ...p, alpha_mode: 'source' }))}
+                  title="원본 알파를 그대로: 불투명 영역 색을 원본 알파만큼의 투명도로 투명 영역 색 위에 올림"
+                >
+                  원본 알파 그대로
+                </button>
               </div>
-            </label>
+              {prefs.alpha_mode === 'source' && (
+                <span className="muted small">
+                  불투명 영역 색이 원본 알파만큼의 투명도로 투명 영역 색 위에 올라갑니다. 예: 검은 바탕 + 흰색이면 반투명한 곳은
+                  회색, 투명 바탕 + 흰색이면 원본 알파를 가진 흰색.
+                </span>
+              )}
+            </div>
+            {prefs.alpha_mode === 'threshold' && (
+              <label className="mask-param">
+                <span>
+                  알파 임계값 <span className="muted small">이 값보다 큰 알파를 불투명으로 간주 (0~255)</span>
+                </span>
+                <div className="row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={254}
+                    value={prefs.threshold}
+                    onChange={(e) => setPrefs((p) => ({ ...p, threshold: +e.target.value }))}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={254}
+                    value={prefs.threshold}
+                    onChange={(e) =>
+                      setPrefs((p) => ({ ...p, threshold: Math.max(0, Math.min(254, Math.round(+e.target.value || 0))) }))
+                    }
+                  />
+                </div>
+              </label>
+            )}
             <label className="mask-param">
               <span>
                 경계 조정(px) <span className="muted small">+ 확장 / − 축소, 0 = 그대로</span>
@@ -327,26 +357,28 @@ export default function AlphaMaskDialog({
                 <code>_flip</code> 이미지도 포함 ({info.flips}개)
               </label>
             )}
-            <div className="mask-param">
-              <span>마스크 모양</span>
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={prefs.shape === 'fill' ? 'active' : ''}
-                  onClick={() => setPrefs((p) => ({ ...p, shape: 'fill' }))}
-                >
-                  영역 전체
-                </button>
-                <button
-                  type="button"
-                  className={prefs.shape === 'edge' ? 'active' : ''}
-                  onClick={() => setPrefs((p) => ({ ...p, shape: 'edge' }))}
-                >
-                  경계선만
-                </button>
+            {prefs.alpha_mode === 'threshold' && (
+              <div className="mask-param">
+                <span>마스크 모양</span>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={prefs.shape === 'fill' ? 'active' : ''}
+                    onClick={() => setPrefs((p) => ({ ...p, shape: 'fill' }))}
+                  >
+                    영역 전체
+                  </button>
+                  <button
+                    type="button"
+                    className={prefs.shape === 'edge' ? 'active' : ''}
+                    onClick={() => setPrefs((p) => ({ ...p, shape: 'edge' }))}
+                  >
+                    경계선만
+                  </button>
+                </div>
               </div>
-            </div>
-            {prefs.shape === 'edge' && (
+            )}
+            {prefs.shape === 'edge' && prefs.alpha_mode === 'threshold' && (
               <>
                 <label className="mask-param">
                   <span>
@@ -391,12 +423,12 @@ export default function AlphaMaskDialog({
               </>
             )}
             <ColorAlphaInput
-              label={prefs.shape === 'edge' ? '경계선 색' : '불투명 영역 색'}
+              label={prefs.shape === 'edge' && prefs.alpha_mode === 'threshold' ? '경계선 색' : '불투명 영역 색'}
               value={prefs.opaque_color}
               onChange={(v) => setPrefs((p) => ({ ...p, opaque_color: v }))}
             />
             <ColorAlphaInput
-              label={prefs.shape === 'edge' ? '나머지 영역 색' : '투명 영역 색'}
+              label={prefs.shape === 'edge' && prefs.alpha_mode === 'threshold' ? '나머지 영역 색' : '투명 영역 색'}
               value={prefs.transparent_color}
               onChange={(v) => setPrefs((p) => ({ ...p, transparent_color: v }))}
             />
@@ -432,7 +464,8 @@ export default function AlphaMaskDialog({
             </div>
             {preview && !previewErr && (
               <div className="small">
-                {withOverlay ? '저장될 이미지 (원본 위에 마스크 겹침)' : '왼쪽 원본 · 오른쪽 저장될 마스크'} (체크무늬 = 투명) ·{' '}{prefs.shape === 'edge' ? '경계선' : '불투명 영역'} 비율{' '}
+                {withOverlay ? '저장될 이미지 (원본 위에 마스크 겹침)' : '왼쪽 원본 · 오른쪽 저장될 마스크'} (체크무늬 = 투명) ·{' '}
+                {prefs.alpha_mode === 'source' ? '평균 불투명도' : prefs.shape === 'edge' ? '경계선 비율' : '불투명 영역 비율'}{' '}
                 <b>{preview.cover}%</b>
                 {!preview.hasAlpha && <span className="badge warn">투명 영역 없음 → 전체가 불투명 영역 색</span>}
               </div>
