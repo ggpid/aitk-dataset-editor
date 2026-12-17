@@ -33,8 +33,9 @@ function isTyping(t: EventTarget | null) {
  *
  * leftPan: whether a plain left-button drag pans (middle-drag and Space+drag always pan).
  * dblReset: whether double-click resets the zoom (off while drawing in the image editor).
+ * rightPan: whether a right-button drag pans too (the browser context menu is then suppressed).
  */
-export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoom {
+export function useZoom(resetKey: unknown, leftPan = true, dblReset = true, rightPan = false): Zoom {
   const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 })
   const viewRef = useRef(view)
   viewRef.current = view
@@ -44,6 +45,8 @@ export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoo
   leftPanRef.current = leftPan
   const dblResetRef = useRef(dblReset)
   dblResetRef.current = dblReset
+  const rightPanRef = useRef(rightPan)
+  rightPanRef.current = rightPan
   const [panning, setPanning] = useState(false)
 
   const reset = useCallback(() => setView({ s: 1, x: 0, y: 0 }), [])
@@ -87,7 +90,8 @@ export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoo
     let drag: { id: number; sx: number; sy: number; v: View; w: number; h: number } | null = null
     const onDown = (e: PointerEvent) => {
       if (viewRef.current.s <= 1) return
-      const ok = e.button === 1 || (e.button === 0 && (space.current || leftPanRef.current))
+      const ok =
+        e.button === 1 || (e.button === 0 && (space.current || leftPanRef.current)) || (e.button === 2 && rightPanRef.current)
       if (!ok) return
       const pane = paneOf(e.target)
       if (!pane) return
@@ -108,6 +112,9 @@ export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoo
       drag = null
       setPanning(false)
     }
+    const onContext = (e: MouseEvent) => {
+      if (rightPanRef.current && paneOf(e.target)) e.preventDefault()
+    }
     const onDbl = (e: MouseEvent) => {
       if (dblResetRef.current && !isTyping(e.target) && paneOf(e.target)) reset()
     }
@@ -118,7 +125,9 @@ export function useZoom(resetKey: unknown, leftPan = true, dblReset = true): Zoo
     el.addEventListener('pointerup', onUp)
     el.addEventListener('pointercancel', onUp)
     el.addEventListener('dblclick', onDbl)
+    el.addEventListener('contextmenu', onContext)
     return () => {
+      el.removeEventListener('contextmenu', onContext)
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('pointerdown', onDown, true)
       el.removeEventListener('pointermove', onMove)

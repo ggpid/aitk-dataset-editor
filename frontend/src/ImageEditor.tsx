@@ -700,7 +700,7 @@ export default function ImageEditor({
 
   const adjPrevRef = useRef<HTMLCanvasElement>(null)
 
-  const zoom = useZoom(item?.path, tool === 'pan', tool === 'pan')
+  const zoom = useZoom(item?.path, tool === 'pan', tool === 'pan', true) // right-drag always pans
   const scale = fit * zoom.view.s // screen px per image px
 
   const flipKey = item && !item.is_flip ? `${item.key}_flip` : null
@@ -2030,7 +2030,7 @@ export default function ImageEditor({
                 )}
               </div>
             </ZoomPane>
-            <ZoomBadge zoom={zoom} hint="휠 확대 · Space/가운데 버튼 드래그 이동" />
+            <ZoomBadge zoom={zoom} hint="휠 확대 · 우클릭/Space/가운데 버튼 드래그 이동" />
             <div className="ie-zoom-btns">
               <button onClick={() => zoom.zoomBy(1 / 1.5)} disabled={zoom.view.s <= 1} title="축소">
                 −
@@ -2180,7 +2180,7 @@ export default function ImageEditor({
                 {zoom.view.s > 1
                   ? '드래그해서 보이는 부분을 옮깁니다.'
                   : '먼저 휠이나 + 버튼으로 확대한 뒤 드래그해서 보이는 부분을 옮기세요.'}{' '}
-                다른 도구를 쓰는 중에도 Space 를 누른 채(또는 가운데 버튼으로) 드래그하면 이동합니다.
+                다른 도구를 쓰는 중에도 마우스 오른쪽 버튼으로(또는 Space 를 누른 채, 가운데 버튼으로) 드래그하면 이동합니다.
               </div>
             )}
             {(tool === 'lasso' || tool === 'rect') && (
