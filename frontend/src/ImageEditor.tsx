@@ -439,21 +439,36 @@ function stamp(ctx: CanvasRenderingContext2D, x: number, y: number, size: number
     ctx.fill()
     return
   }
-  // Pixel centres within the circle; odd sizes centre on a pixel, even on a pixel corner.
+  for (const [py, x0, x1] of hardRows(x, y, size)) ctx.fillRect(x0, py, x1 - x0 + 1, 1)
+}
+
+/** Pixels a hard ("픽셀 단위") stamp paints, as rows [y, x0, x1] (inclusive). Pixel centres
+ * within the circle; odd sizes centre on a pixel, even on a pixel corner. */
+function hardRows(x: number, y: number, size: number): [number, number, number][] {
+  if (size <= 1) return [[Math.floor(y), Math.floor(x), Math.floor(x)]]
+  const r = size / 2
   const cx = size % 2 ? Math.floor(x) + 0.5 : Math.round(x)
   const cy = size % 2 ? Math.floor(y) + 0.5 : Math.round(y)
-  if (size <= 1) {
-    ctx.fillRect(Math.floor(x), Math.floor(y), 1, 1)
-    return
-  }
+  const rows: [number, number, number][] = []
   for (let py = Math.floor(cy - r); py <= Math.ceil(cy + r); py++) {
     const dy = py + 0.5 - cy
     if (Math.abs(dy) > r) continue
     const half = Math.sqrt(r * r - dy * dy)
     const x0 = Math.ceil(cx - half - 0.5)
     const x1 = Math.floor(cx + half - 0.5)
-    if (x1 >= x0) ctx.fillRect(x0, py, x1 - x0 + 1, 1)
+    if (x1 >= x0) rows.push([py, x0, x1])
   }
+  return rows
+}
+
+/** Outline (SVG points) around the pixels of ``hardRows``: right edges down, left edges up. */
+function hardOutline(rows: [number, number, number][]): string {
+  const right = rows.flatMap(([py, , x1]) => [`${x1 + 1},${py}`, `${x1 + 1},${py + 1}`])
+  const left = rows
+    .slice()
+    .reverse()
+    .flatMap(([py, x0]) => [`${x0},${py + 1}`, `${x0},${py}`])
+  return [...right, ...left].join(' ')
 }
 
 function strokeLine(ctx: CanvasRenderingContext2D, a: [number, number], b: [number, number], size: number, hard: boolean) {
@@ -2017,7 +2032,14 @@ export default function ImageEditor({
                     style={{ left: pct(crop.x, size.w), top: pct(crop.y, size.h), width: pct(crop.w, size.w), height: pct(crop.h, size.h) }}
                   />
                 )}
-                {brushTool && cursor && !loading && (
+                {brushTool && cursor && !loading && prefs.hard && (
+                  // exactly the pixels a stamp here would paint
+                  <svg className="ie-brush-px" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                    <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} className="bg" vectorEffect="non-scaling-stroke" />
+                    <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} vectorEffect="non-scaling-stroke" />
+                  </svg>
+                )}
+                {brushTool && cursor && !loading && !prefs.hard && (
                   <div
                     className="ie-brush"
                     style={{
