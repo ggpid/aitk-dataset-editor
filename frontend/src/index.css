@@ -2090,10 +2090,11 @@ main > .spinner {
   stroke: #4fc3f7;
   stroke-dasharray: 4 3;
 }
-.tile-name.copyable {
+.copyable {
   cursor: copy;
 }
-.tile-name.copyable:hover {
+.tile-name.copyable:hover,
+.pair-key.copyable:hover {
   color: var(--text);
   text-decoration: underline dotted;
 }

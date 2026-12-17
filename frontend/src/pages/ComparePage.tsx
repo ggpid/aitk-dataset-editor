@@ -8,7 +8,7 @@ import { CancelledError, useJobs } from '../jobs'
 import OverlayViewer from '../OverlayViewer'
 import ImageEditor, { isEditable } from '../ImageEditor'
 import PairGrid from '../PairGrid'
-import { errorText, Spinner, useIncremental, useUi } from '../ui'
+import { errorText, Spinner, useCopyName, useIncremental, useUi } from '../ui'
 
 type Tab = 'paired' | 'only_a' | 'only_b'
 
@@ -487,6 +487,7 @@ function PairedList({
   onToggle: (key: string, shift: boolean) => void
 }) {
   const { visible, sentinel } = useIncremental(pairs, 60)
+  const copyName = useCopyName()
   if (!pairs.length) return <div className="empty">짝있는 데이터가 없습니다.</div>
   return (
     <div className="pairs">
@@ -499,7 +500,7 @@ function PairedList({
               onClick={(e) => onToggle(p.key, e.shiftKey)}
               readOnly
             />
-            <strong className="break pair-key" onClick={(e) => onToggle(p.key, e.shiftKey)}>
+            <strong className="break pair-key copyable" title="클릭하면 이름 복사" onClick={() => copyName(p.key)}>
               {p.key}
             </strong>
             <span className="muted small">
@@ -550,6 +551,7 @@ function UnpairedGrid({
   onDeleteSelected: () => void
 }) {
   const { visible, sentinel } = useIncremental(items)
+  const copyName = useCopyName()
   if (!items.length) return <div className="empty">{label} 쪽에만 있는 데이터가 없습니다.</div>
   const toggle = (path: string) => {
     const n = new Set(selected)
@@ -585,7 +587,14 @@ function UnpairedGrid({
               <input type="checkbox" className="tile-check" checked={selected.has(it.path)} readOnly />
             </div>
             <div className="tile-body">
-              <div className="tile-name" title={it.path}>
+              <div
+                className="tile-name copyable"
+                title={`${it.path}\n클릭하면 파일 이름 복사`}
+                onClick={(e) => {
+                  e.stopPropagation() // don't toggle the selection
+                  copyName(it.path)
+                }}
+              >
                 {it.path}
               </div>
               {it.caption && <div className="tile-caption">{it.caption}</div>}

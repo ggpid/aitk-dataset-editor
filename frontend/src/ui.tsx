@@ -138,6 +138,16 @@ export async function copyText(text: string): Promise<void> {
   ta.remove()
   if (!ok) throw new Error('copy failed')
 }
+
+/** Click handler factory: copy a name and say so. */
+export function useCopyName() {
+  const { toast } = useUi()
+  return (text: string) =>
+    copyText(text).then(
+      () => toast(`'${text}' 복사됨`, 'success'),
+      () => toast('클립보드에 복사하지 못했습니다.', 'error'),
+    )
+}
 export function Spinner() {
   return <span className="spinner" aria-label="loading" />
 }
