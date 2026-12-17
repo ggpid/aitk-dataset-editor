@@ -1857,7 +1857,7 @@ export default function ImageEditor({
                       imageRendering: scale >= 2 || !prefs.xfSmooth ? 'pixelated' : undefined,
                       transform: floating.quad ? quadCss(floating) : undefined,
                       transformOrigin: '0 0',
-                      outline: floating.quad ? 'none' : undefined,
+                      boxShadow: floating.quad ? 'none' : undefined,
                       visibility: floating.mesh?.dst ? 'hidden' : undefined,
                     }}
                   />
@@ -1873,7 +1873,7 @@ export default function ImageEditor({
                         top: pct(floating.y + bb.y0, size.h),
                         width: pct(Math.max(1, bb.x1 - bb.x0), size.w),
                         height: pct(Math.max(1, bb.y1 - bb.y0), size.h),
-                        outline: 'none',
+                        boxShadow: 'none',
                         imageRendering: scale >= 2 || !prefs.xfSmooth ? 'pixelated' : undefined,
                       }}
                     />
@@ -1983,10 +1983,16 @@ export default function ImageEditor({
                     <div className="ie-area-dim" style={{ left: 0, top: pct(area.t, 1), width: pct(area.l, 1), height: pct(area.b - area.t, 1) }} />
                     <div className="ie-area-dim" style={{ left: pct(area.r, 1), top: pct(area.t, 1), right: 0, height: pct(area.b - area.t, 1) }} />
                     </>)}
-                    <div
-                      className="ie-area-box"
-                      style={{ left: pct(area.l, 1), top: pct(area.t, 1), width: pct(area.r - area.l, 1), height: pct(area.b - area.t, 1) }}
-                    />
+                    <svg className="ie-line-svg" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                      <rect
+                        className="ie-area-line"
+                        x={area.l * size.w}
+                        y={area.t * size.h}
+                        width={(area.r - area.l) * size.w}
+                        height={(area.b - area.t) * size.h}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
                   </>
                 )}
                 {!loading && areaEditing && tool !== 'pan' &&
@@ -2040,27 +2046,26 @@ export default function ImageEditor({
                     )
                   })}
                 {crop && crop.w > 0 && crop.h > 0 && (
-                  <div
-                    className="ie-crop"
-                    style={{ left: pct(crop.x, size.w), top: pct(crop.y, size.h), width: pct(crop.w, size.w), height: pct(crop.h, size.h) }}
-                  />
-                )}
-                {brushTool && cursor && !loading && prefs.hard && (
-                  // exactly the pixels a stamp here would paint
-                  <svg className="ie-brush-px" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
-                    <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} vectorEffect="non-scaling-stroke" />
+                  // SVG so the edge stays 1 screen px at any zoom (CSS borders/outlines don't)
+                  <svg className="ie-line-svg" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                    <path
+                      className="ie-crop-dim"
+                      fillRule="evenodd"
+                      d={`M${-size.w},${-size.h}H${2 * size.w}V${2 * size.h}H${-size.w}Z M${crop.x},${crop.y}h${crop.w}v${crop.h}h${-crop.w}Z`}
+                    />
+                    <rect className="ie-crop-line" x={crop.x} y={crop.y} width={crop.w} height={crop.h} vectorEffect="non-scaling-stroke" />
                   </svg>
                 )}
-                {brushTool && cursor && !loading && !prefs.hard && (
-                  <div
-                    className="ie-brush"
-                    style={{
-                      left: pct(cursor[0], size.w),
-                      top: pct(cursor[1], size.h),
-                      width: pct(prefs.size, size.w),
-                      height: pct(prefs.size, size.h),
-                    }}
-                  />
+                {brushTool && cursor && !loading && (
+                  // An SVG stroke stays 1 screen px at any zoom (CSS borders under 1px get rounded up
+                  // to 1px and then scaled with the zoom). Pixel mode outlines the exact pixels painted.
+                  <svg className="ie-brush-px" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
+                    {prefs.hard ? (
+                      <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} vectorEffect="non-scaling-stroke" />
+                    ) : (
+                      <circle cx={cursor[0]} cy={cursor[1]} r={Math.max(prefs.size / 2, 1.5 / scale)} vectorEffect="non-scaling-stroke" />
+                    )}
+                  </svg>
                 )}
               </div>
             </ZoomPane>

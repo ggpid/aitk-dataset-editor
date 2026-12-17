@@ -1724,22 +1724,6 @@ main > .spinner {
 .ie-canvas-wrap canvas {
   display: block;
 }
-.ie-crop {
-  position: absolute;
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
-  outline: calc(1px / var(--zs, 1)) dashed #fff;
-  pointer-events: none;
-}
-.ie-brush {
-  position: absolute;
-  box-sizing: border-box; /* the ring sits on the painted edge, not outside it */
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: calc(1px / var(--zs, 1)) solid #000;
-  pointer-events: none;
-  min-width: calc(3px / var(--zs, 1));
-  min-height: calc(3px / var(--zs, 1));
-}
 /* pixel mode: the outline of the exact pixels a stamp paints */
 .ie-brush-px {
   position: absolute;
@@ -1750,7 +1734,8 @@ main > .spinner {
   pointer-events: none;
   z-index: 3;
 }
-.ie-brush-px polygon {
+.ie-brush-px polygon,
+.ie-brush-px circle {
   fill: none;
   stroke: #000;
   stroke-width: calc(1px / var(--zs, 1));
@@ -1913,9 +1898,6 @@ main > .spinner {
 .ie-canvas-wrap .ie-overlay,
 .ie-canvas-wrap .ie-sel,
 .ie-canvas-wrap .ie-crop,
-.ie-canvas-wrap .ie-brush {
-  z-index: 3;
-}
 .ie-refbox {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1937,12 +1919,6 @@ main > .spinner {
 .ie-area-dim {
   position: absolute;
   background: rgba(0, 0, 0, 0.55);
-  pointer-events: none;
-  z-index: 3;
-}
-.ie-area-box {
-  position: absolute;
-  outline: calc(1px / var(--zs, 1)) solid #4fc3f7;
   pointer-events: none;
   z-index: 3;
 }
@@ -2041,7 +2017,7 @@ main > .spinner {
 .ie-floating {
   position: absolute;
   z-index: 3;
-  outline: calc(1px / var(--zs, 1)) dashed #ffeb3b;
+  box-shadow: 0 0 0 calc(1px / var(--zs, 1)) #ffeb3b;
   pointer-events: none;
   cursor: move;
 }
@@ -2112,4 +2088,29 @@ main > .spinner {
 .pair-key.copyable:hover {
   color: var(--text);
   text-decoration: underline dotted;
+}
+
+/* overlay lines drawn in SVG: stroke widths stay 1 screen px at any zoom */
+.ie-line-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+.ie-crop-dim {
+  fill: rgba(0, 0, 0, 0.55);
+}
+.ie-crop-line,
+.ie-area-line {
+  fill: none;
+  stroke-width: calc(1px / var(--zs, 1));
+}
+.ie-crop-line {
+  stroke: #fff;
+}
+.ie-area-line {
+  stroke: #4fc3f7;
 }
