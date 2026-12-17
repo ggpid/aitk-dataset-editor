@@ -1896,8 +1896,9 @@ main > .spinner {
   z-index: 1;
 }
 .ie-canvas-wrap .ie-overlay,
-.ie-canvas-wrap .ie-sel,
-.ie-canvas-wrap .ie-crop,
+.ie-canvas-wrap .ie-sel {
+  z-index: 3;
+}
 .ie-refbox {
   border: 1px solid var(--border);
   border-radius: 8px;
