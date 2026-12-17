@@ -2035,7 +2035,6 @@ export default function ImageEditor({
                 {brushTool && cursor && !loading && prefs.hard && (
                   // exactly the pixels a stamp here would paint
                   <svg className="ie-brush-px" viewBox={`0 0 ${size.w} ${size.h}`} preserveAspectRatio="none">
-                    <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} className="bg" vectorEffect="non-scaling-stroke" />
                     <polygon points={hardOutline(hardRows(cursor[0], cursor[1], prefs.size))} vectorEffect="non-scaling-stroke" />
                   </svg>
                 )}
