@@ -1610,6 +1610,14 @@ export default function ImageEditor({
     if (floatingRef.current) return cancelFloating() // ...or an unapplied paste / transform
     leave(() => onClose(item.path))
   }
+  /** Esc: drop the selection first, then the usual close steps. */
+  const escape = () => {
+    if (!poly && !floatingRef.current && selRef.current) {
+      setSel(null)
+      return
+    }
+    close()
+  }
 
   // ---- keyboard ---------------------------------------------------------------
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {})
@@ -1686,6 +1694,11 @@ export default function ImageEditor({
     else if (e.key === 'Enter' && crop) {
       e.preventDefault()
       applyCrop()
+    } else if (e.key.startsWith('Arrow') && selRef.current) {
+      // with a selection, arrows nudge it (Shift: 10px) instead of changing image
+      e.preventDefault()
+      const st = e.shiftKey ? 10 : 1
+      moveSel(e.key === 'ArrowLeft' ? -st : e.key === 'ArrowRight' ? st : 0, e.key === 'ArrowUp' ? -st : e.key === 'ArrowDown' ? st : 0)
     } else if (e.key === 'ArrowLeft') go(-1)
     else if (e.key === 'ArrowRight') go(1)
   }
@@ -1730,7 +1743,7 @@ export default function ImageEditor({
   ]
 
   return (
-    <Modal onClose={close} wide>
+    <Modal onClose={escape} wide>
       <div className="image-editor">
         <div className="pe-head">
           <h3>{title}</h3>
