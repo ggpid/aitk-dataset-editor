@@ -1843,14 +1843,14 @@ main > .spinner {
 .ie-sel polygon,
 .ie-sel polyline {
   fill: none;
-  stroke-width: 1px;
+  stroke-width: calc(1px / var(--zs, 1));
 }
 .ie-sel .ants-bg {
   stroke: #000;
 }
 .ie-sel .ants {
   stroke: #fff;
-  stroke-dasharray: 4 4;
+  stroke-dasharray: calc(4px / var(--zs, 1)) calc(4px / var(--zs, 1));
   animation: ie-ants 0.6s linear infinite;
 }
 .ie-sel .sub .ants {
@@ -1858,13 +1858,13 @@ main > .spinner {
 }
 @keyframes ie-ants {
   to {
-    stroke-dashoffset: -8;
+    stroke-dashoffset: calc(-8px / var(--zs, 1));
   }
 }
 .ie-first {
   fill: rgba(255, 255, 255, 0.4);
   stroke: #fff;
-  stroke-width: 1px;
+  stroke-width: calc(1px / var(--zs, 1));
 }
 .ie-zoom-btns {
   position: absolute;
@@ -1916,7 +1916,7 @@ main > .spinner {
 }
 .ie-sel rect {
   fill: none;
-  stroke-width: 1px;
+  stroke-width: calc(1px / var(--zs, 1));
 }
 
 .ie-area-dim {
@@ -2066,13 +2066,13 @@ main > .spinner {
 .ie-xf line {
   fill: none;
   stroke: #ffeb3b;
-  stroke-width: 1px;
+  stroke-width: calc(1px / var(--zs, 1));
 }
 .ie-xf-h,
 .ie-xf-rot {
   fill: #fff;
   stroke: #222;
-  stroke-width: 1px;
+  stroke-width: calc(1px / var(--zs, 1));
   pointer-events: all;
   cursor: move;
 }
@@ -2088,7 +2088,7 @@ main > .spinner {
 }
 .ie-xf polygon.ie-xf-shape {
   stroke: #4fc3f7;
-  stroke-dasharray: 4 3;
+  stroke-dasharray: calc(4px / var(--zs, 1)) calc(3px / var(--zs, 1));
 }
 .copyable {
   cursor: copy;
