@@ -13,7 +13,7 @@ import ColorAuditDialog from '../ColorAuditDialog'
 import DuplicateDialog from '../DuplicateDialog'
 import { CancelledError, useJobs } from '../jobs'
 import RenameDialog from '../RenameDialog'
-import { errorText, formatBytes, Modal, Spinner, useIncremental, useUi } from '../ui'
+import { copyText, errorText, formatBytes, Modal, Spinner, useIncremental, useUi } from '../ui'
 import { useZoom, ZoomBadge, ZoomPane } from '../zoom'
 
 type Filter = 'all' | 'original' | 'flip' | 'nocaption'
@@ -388,7 +388,16 @@ export default function DatasetPage() {
               </div>
               <div className="tile-body">
                 <div className="tile-name-row">
-                  <div className="tile-name" title={it.path}>
+                  <div
+                    className="tile-name copyable"
+                    title={`${it.path}\n클릭하면 파일 이름 복사`}
+                    onClick={() =>
+                      copyText(it.path).then(
+                        () => toast(`'${it.path}' 복사됨`, 'success'),
+                        () => toast('클립보드에 복사하지 못했습니다.', 'error'),
+                      )
+                    }
+                  >
                     {it.path}
                   </div>
                   {isEditable(it) && (
