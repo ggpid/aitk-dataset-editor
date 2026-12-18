@@ -9,7 +9,8 @@ import { useZoom, ZoomBadge, ZoomPane } from './zoom'
  * saving uploads a lossless PNG and the server writes it in the original format.
  */
 
-type Tool = 'brush' | 'eraser' | 'fill' | 'picker' | 'rect' | 'lasso' | 'crop' | 'pan'
+type Tool = 'brush' | 'eraser' | 'shape' | 'fill' | 'picker' | 'rect' | 'lasso' | 'crop' | 'pan'
+type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse'
 type Pt = [number, number]
 type SelOp = 'new' | 'add' | 'sub'
 /** How a selection was made, replayable on another image (shape points are in ``base`` coordinates). */
@@ -334,7 +335,10 @@ function drawWarped(dst: HTMLCanvasElement, src: HTMLCanvasElement, q: Pt[], smo
   ctx.drawImage(tmp, x0, y0)
 }
 type Rect = { x: number; y: number; w: number; h: number }
-type Snapshot = ImageData
+/** One history state: every layer's pixels (unchanged layers share the previous ImageData). */
+type Snapshot = { layers: { id: string; name: string; data: ImageData }[]; active: string }
+/** A layer: its own canvas (the active one is what the tools draw on), shown stacked in order. */
+type Layer = { id: string; name: string; canvas: HTMLCanvasElement; visible: boolean; opacity: number }
 
 const EDITABLE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'])
 export const isEditable = (it: Item) => it.kind === 'image' && EDITABLE.has(it.ext)
@@ -356,6 +360,10 @@ type Prefs = {
   refOpacity: number
   editOpacity: number // display-only opacity of the edited image
   refFit: 'stretch' | 'contain'
+  shape: ShapeKind
+  shapeWidth: number
+  shapeFill: boolean // rectangle / ellipse filled instead of outlined
+  shapeNewLayer: boolean // each shape on a new layer
 }
 const DEFAULT_PREFS: Prefs = {
   color: '#ffffff',
@@ -372,6 +380,10 @@ const DEFAULT_PREFS: Prefs = {
   refOpacity: 100,
   editOpacity: 70,
   refFit: 'stretch',
+  shape: 'rect',
+  shapeWidth: 3,
+  shapeFill: false,
+  shapeNewLayer: false,
 }
 
 const AREA_KEY = 'aitk-editor.image-editor.area:'
@@ -408,6 +420,88 @@ const hexToRgb = (hex: string) => {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const
 }
 const rgbToHex = (r: number, g: number, b: number) => '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)
+
+/** Draw a shape from a to b on ctx (cleared first). Shift: 45° lines / square boxes.
+ * ``hard``: no antialiasing (alpha thresholded), for masks. */
+function drawShape(ctx: CanvasRenderingContext2D, kind: ShapeKind, a: Pt, b0: Pt, shift: boolean, width: number, fill: boolean, hard: boolean, color: string) {
+  const W = ctx.canvas.width
+  const H = ctx.canvas.height
+  ctx.clearRect(0, 0, W, H)
+  let b = b0
+  const dx = b0[0] - a[0]
+  const dy = b0[1] - a[1]
+  if (shift) {
+    if (kind === 'line' || kind === 'arrow') {
+      const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4)
+      const len = Math.hypot(dx, dy)
+      b = [a[0] + Math.cos(ang) * len, a[1] + Math.sin(ang) * len]
+    } else {
+      const d = Math.max(Math.abs(dx), Math.abs(dy))
+      b = [a[0] + (dx < 0 ? -d : d), a[1] + (dy < 0 ? -d : d)]
+    }
+  }
+  ctx.save()
+  ctx.strokeStyle = color
+  ctx.fillStyle = color
+  ctx.lineWidth = width
+  const pad = width * 4 + 12
+  const bx0 = Math.max(0, Math.floor(Math.min(a[0], b[0]) - pad))
+  const by0 = Math.max(0, Math.floor(Math.min(a[1], b[1]) - pad))
+  const bx1 = Math.min(W, Math.ceil(Math.max(a[0], b[0]) + pad))
+  const by1 = Math.min(H, Math.ceil(Math.max(a[1], b[1]) + pad))
+  if (kind === 'line' || kind === 'arrow') {
+    // odd widths sit on pixel centres so a 1px line stays one pixel wide
+    const snap = (v: number) => (width % 2 ? Math.floor(v) + 0.5 : Math.round(v))
+    const p0: Pt = [snap(a[0]), snap(a[1])]
+    let p1: Pt = [snap(b[0]), snap(b[1])]
+    ctx.lineCap = kind === 'line' ? 'round' : 'butt'
+    if (kind === 'arrow') {
+      const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+      const head = Math.max(10, width * 4)
+      const tip = p1
+      ctx.beginPath()
+      ctx.moveTo(tip[0], tip[1])
+      ctx.lineTo(tip[0] - head * Math.cos(ang - Math.PI / 7), tip[1] - head * Math.sin(ang - Math.PI / 7))
+      ctx.lineTo(tip[0] - head * Math.cos(ang + Math.PI / 7), tip[1] - head * Math.sin(ang + Math.PI / 7))
+      ctx.closePath()
+      ctx.fill()
+      p1 = [tip[0] - head * 0.8 * Math.cos(ang), tip[1] - head * 0.8 * Math.sin(ang)] // shaft ends inside the head
+    }
+    ctx.beginPath()
+    ctx.moveTo(p0[0], p0[1])
+    ctx.lineTo(p1[0], p1[1])
+    ctx.stroke()
+  } else {
+    const x0 = Math.round(Math.min(a[0], b[0]))
+    const y0 = Math.round(Math.min(a[1], b[1]))
+    const x1 = Math.round(Math.max(a[0], b[0]))
+    const y1 = Math.round(Math.max(a[1], b[1]))
+    const w = x1 - x0
+    const h = y1 - y0
+    // outlines stay inside the dragged box
+    const solid = fill || w <= width * 2 || h <= width * 2
+    if (kind === 'rect') {
+      ctx.lineJoin = 'miter'
+      if (solid) ctx.fillRect(x0, y0, w, h)
+      else ctx.strokeRect(x0 + width / 2, y0 + width / 2, w - width, h - width)
+    } else {
+      ctx.beginPath()
+      const rx = solid ? w / 2 : (w - width) / 2
+      const ry = solid ? h / 2 : (h - width) / 2
+      ctx.ellipse(x0 + w / 2, y0 + h / 2, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2)
+      if (solid) ctx.fill()
+      else ctx.stroke()
+    }
+  }
+  ctx.restore()
+  if (hard && bx1 > bx0 && by1 > by0) {
+    const img = ctx.getImageData(bx0, by0, bx1 - bx0, by1 - by0)
+    const d = img.data
+    for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= 128 ? 255 : 0
+    ctx.putImageData(img, bx0, by0)
+  }
+  return Math.hypot(b[0] - a[0], b[1] - a[1])
+}
 
 function makeCanvas(w: number, h: number) {
   const c = document.createElement('canvas')
@@ -581,7 +675,22 @@ export default function ImageEditor({
   const item = items[index]
   const itemRef = useRef(item)
   itemRef.current = item
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  // Layers: canvasRef always points at the active layer's canvas, so every tool edits that layer.
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const layerSeq = useRef(1)
+  const [layers, setLayersState] = useState<Layer[]>(() => [{ id: 'bg', name: '배경', canvas: makeCanvas(1, 1), visible: true, opacity: 100 }])
+  const [activeId, setActiveIdState] = useState('bg')
+  const layersRef = useRef(layers)
+  const activeRef = useRef(activeId)
+  if (!canvasRef.current) canvasRef.current = layers[0].canvas
+  const setLayers = (list: Layer[], active: string) => {
+    layersRef.current = list
+    activeRef.current = active
+    canvasRef.current = list.find((l) => l.id === active)!.canvas
+    setLayersState(list)
+    setActiveIdState(active)
+  }
+  const [renamingLayer, setRenamingLayer] = useState<string | null>(null)
   const paneRef = useRef<HTMLDivElement | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -736,13 +845,18 @@ export default function ImageEditor({
     const img = new Image()
     img.onload = () => {
       if (cancelled) return
-      const c = canvasRef.current!
+      // a fresh image starts with a single background layer
+      const c = layersRef.current[0].canvas
+      layerSeq.current = 1
+      setLayers([{ id: 'bg', name: '배경', canvas: c, visible: true, opacity: 100 }], 'bg')
       c.width = img.naturalWidth
       c.height = img.naturalHeight
       const ctx = ctx2d(c)
       ctx.clearRect(0, 0, c.width, c.height)
       ctx.drawImage(img, 0, 0)
-      history.current = [ctx.getImageData(0, 0, c.width, c.height)]
+      history.current = []
+      hIndex.current = 0
+      history.current = [takeSnapshot('all')]
       hIndex.current = 0
       savedAt.current = 0
       setSize({ w: c.width, h: c.height })
@@ -778,15 +892,34 @@ export default function ImageEditor({
   }, [size])
 
   // ---- history ------------------------------------------------------------
-  const commit = useCallback(() => {
+  /** Snapshot all layers; only ``changed`` ones are read back, the rest reuse the last state. */
+  function takeSnapshot(changed: 'all' | string[] = [activeRef.current]): Snapshot {
+    const prev = history.current[hIndex.current]
+    const old = new Map(prev?.layers.map((l) => [l.id, l.data]) ?? [])
+    return {
+      active: activeRef.current,
+      layers: layersRef.current.map((l) => {
+        const o = old.get(l.id)
+        const reuse = o && changed !== 'all' && !changed.includes(l.id) && o.width === l.canvas.width && o.height === l.canvas.height
+        return { id: l.id, name: l.name, data: reuse ? o : ctx2d(l.canvas).getImageData(0, 0, l.canvas.width, l.canvas.height) }
+      }),
+    }
+  }
+  const historyBytes = (h: Snapshot[]) => {
+    const seen = new Set<ImageData>()
+    let n = 0
+    for (const snap of h) for (const l of snap.layers) if (!seen.has(l.data)) (seen.add(l.data), (n += l.data.data.length))
+    return n
+  }
+  /** Record a history state. ``changed``: layers whose pixels changed (default: the active one). */
+  const commit = useCallback((changed?: 'all' | string[]) => {
     const c = canvasRef.current!
-    const snap = ctx2d(c).getImageData(0, 0, c.width, c.height)
+    const snap = takeSnapshot(changed)
     const h = history.current.slice(0, hIndex.current + 1)
     h.push(snap)
     // keep memory bounded: drop the oldest states (at least 5 remain)
-    let bytes = h.reduce((n, s) => n + s.data.length, 0)
-    while (h.length > 5 && bytes > HISTORY_BYTES) {
-      bytes -= h.shift()!.data.length
+    while (h.length > 5 && historyBytes(h) > HISTORY_BYTES) {
+      h.shift()
       savedAt.current -= 1 // saved state may have scrolled out (then never "clean" again)
     }
     history.current = h
@@ -797,17 +930,26 @@ export default function ImageEditor({
 
   const restore = (i: number) => {
     const snap = history.current[i]
-    const c = canvasRef.current!
-    if (c.width !== snap.width || c.height !== snap.height) {
-      c.width = snap.width
-      c.height = snap.height
-    }
-    if (selRef.current && (selRef.current.mask.width !== snap.width || selRef.current.mask.height !== snap.height)) setSel(null)
-    ctx2d(c).putImageData(snap, 0, 0)
+    // rebuild the layer stack; existing layers keep their canvas, visibility and opacity
+    const cur = new Map(layersRef.current.map((l) => [l.id, l]))
+    const list = snap.layers.map((ls) => {
+      const ex = cur.get(ls.id)
+      const canvas = ex?.canvas ?? makeCanvas(ls.data.width, ls.data.height)
+      if (canvas.width !== ls.data.width || canvas.height !== ls.data.height) {
+        canvas.width = ls.data.width
+        canvas.height = ls.data.height
+      }
+      ctx2d(canvas).putImageData(ls.data, 0, 0)
+      return { id: ls.id, name: ls.name, canvas, visible: ex?.visible ?? true, opacity: ex?.opacity ?? 100 }
+    })
+    setLayers(list, snap.active)
+    const w = list[0].canvas.width
+    const h = list[0].canvas.height
+    if (selRef.current && (selRef.current.mask.width !== w || selRef.current.mask.height !== h)) setSel(null)
     hIndex.current = i
-    setSize({ w: snap.width, h: snap.height })
-    setResizeW(snap.width)
-    setResizeH(snap.height)
+    setSize({ w, h })
+    setResizeW(w)
+    setResizeH(h)
     setCrop(null)
     bump()
   }
@@ -817,21 +959,22 @@ export default function ImageEditor({
   }
   const redo = () => !floatingRef.current && hIndex.current < history.current.length - 1 && restore(hIndex.current + 1)
 
-  /** Replace the whole canvas with ``out`` (used by crop / rotate / resize). */
-  const replaceWith = (out: HTMLCanvasElement) => {
+  /** Transform every layer with ``fn`` (crop / rotate / flip / resize). */
+  const replaceWith = (fn: (c: HTMLCanvasElement) => HTMLCanvasElement) => {
+    for (const l of layersRef.current) {
+      const out = fn(l.canvas)
+      l.canvas.width = out.width
+      l.canvas.height = out.height
+      ctx2d(l.canvas).drawImage(out, 0, 0)
+    }
     const c = canvasRef.current!
-    c.width = out.width
-    c.height = out.height
-    const ctx = ctx2d(c)
-    ctx.clearRect(0, 0, c.width, c.height)
-    ctx.drawImage(out, 0, 0)
-    setResizeW(out.width)
-    setResizeH(out.height)
+    setResizeW(c.width)
+    setResizeH(c.height)
     setCrop(null)
     setSel(null) // geometry changed
     setPoly(null)
     setFloating(null)
-    commit()
+    commit('all')
   }
 
   /** Write ``next`` (a full-size version of the image) into the canvas, but only inside the
@@ -918,9 +1061,11 @@ export default function ImageEditor({
     if (!m) return
     const b = maskBBox(m)
     if (!b) return toast('선택된 픽셀이 없습니다.', 'info')
-    const out = makeCanvas(b.w, b.h)
-    ctx2d(out).drawImage(canvasRef.current!, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h)
-    replaceWith(out)
+    replaceWith((c) => {
+      const out = makeCanvas(b.w, b.h)
+      ctx2d(out).drawImage(c, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h)
+      return out
+    })
   }
 
   /** Replace the selection with a rectangle given in image px (clamped to the image). */
@@ -1279,6 +1424,7 @@ export default function ImageEditor({
     masked: HTMLCanvasElement | null // layer clipped to the selection
     last: [number, number]
     raf: number
+    shapeFrom?: Pt // shape tool: drag start
   } | null>(null)
   const lastPoint = useRef<[number, number] | null>(null)
   const cropDrag = useRef<{ id: number; start: [number, number] } | null>(null)
@@ -1337,7 +1483,7 @@ export default function ImageEditor({
       if (x < 0 || y < 0 || x >= c.width || y >= c.height) return
       const px = Math.min(c.width - 1, Math.max(0, Math.floor(x)))
       const py = Math.min(c.height - 1, Math.max(0, Math.floor(y)))
-      const d = ctx2d(c).getImageData(px, py, 1, 1).data
+      const d = ctx2d(flattened()).getImageData(px, py, 1, 1).data // what is shown, all layers
       if (d[3] === 0) toast('투명한 픽셀입니다.', 'info')
       else setPrefs({ color: rgbToHex(d[0], d[1], d[2]) })
       return
@@ -1382,6 +1528,23 @@ export default function ImageEditor({
       const cy = Math.min(c.height, Math.max(0, Math.round(y)))
       cropDrag.current = { id: e.pointerId, start: [cx, cy] }
       setCrop({ x: cx, y: cy, w: 0, h: 0 })
+      return
+    }
+    if (tool === 'shape') {
+      // like a brush stroke: the shape is redrawn on a scratch layer while dragging
+      if (p.shapeNewLayer) addLayer(false)
+      const lc = canvasRef.current!
+      const base = makeCanvas(lc.width, lc.height)
+      ctx2d(base).drawImage(lc, 0, 0)
+      stroke.current = {
+        id: e.pointerId,
+        base,
+        layer: makeCanvas(lc.width, lc.height),
+        masked: editMask() ? makeCanvas(lc.width, lc.height) : null,
+        last: [x, y],
+        raf: 0,
+        shapeFrom: [x, y],
+      }
       return
     }
     // brush / eraser: draw the stroke on a layer, composite base + layer at the chosen opacity
@@ -1433,6 +1596,12 @@ export default function ImageEditor({
     if (!s || s.id !== e.pointerId) return
     const p = prefsRef.current
     const lctx = ctx2d(s.layer)
+    if (s.shapeFrom) {
+      drawShape(lctx, p.shape, s.shapeFrom, [x, y], e.shiftKey, p.shapeWidth, p.shapeFill, p.hard, p.color)
+      s.last = [x, y]
+      schedule()
+      return
+    }
     // use coalesced events for smooth fast strokes
     const native = e.nativeEvent as PointerEvent
     const pts = native.getCoalescedEvents?.().map((ev) => toPixel(ev)) ?? [[x, y] as [number, number]]
@@ -1467,6 +1636,26 @@ export default function ImageEditor({
     const s = stroke.current
     if (!s || s.id !== e.pointerId) return
     if (s.raf) cancelAnimationFrame(s.raf)
+    if (s.shapeFrom) {
+      const p = prefsRef.current
+      const [x, y] = toPixel(e)
+      const len = drawShape(ctx2d(s.layer), p.shape, s.shapeFrom, [x, y], e.shiftKey, p.shapeWidth, p.shapeFill, p.hard, p.color)
+      if (len < 1) {
+        // a click without a drag: nothing to draw (drop the layer made for it)
+        stroke.current = null
+        const ctx = ctx2d(canvasRef.current!)
+        ctx.save()
+        ctx.globalCompositeOperation = 'copy'
+        ctx.drawImage(s.base, 0, 0)
+        ctx.restore()
+        if (p.shapeNewLayer) {
+          const list = layersRef.current.filter((l) => l.id !== activeRef.current)
+          const prev = history.current[hIndex.current]?.active
+          setLayers(list, list.some((l) => l.id === prev) ? prev! : list[list.length - 1].id)
+        }
+        return
+      }
+    }
     composite()
     lastPoint.current = s.last
     stroke.current = null
@@ -1476,33 +1665,39 @@ export default function ImageEditor({
   // ---- whole-image operations ------------------------------------------------
   const applyCrop = () => {
     if (!crop || crop.w < 1 || crop.h < 1) return
-    const out = makeCanvas(crop.w, crop.h)
-    ctx2d(out).drawImage(canvasRef.current!, crop.x, crop.y, crop.w, crop.h, 0, 0, crop.w, crop.h)
-    replaceWith(out)
+    const r = crop
+    replaceWith((c) => {
+      const out = makeCanvas(r.w, r.h)
+      ctx2d(out).drawImage(c, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h)
+      return out
+    })
   }
-  const rotate = (dir: 1 | -1) => {
-    const c = canvasRef.current!
-    const out = makeCanvas(c.height, c.width)
-    const ctx = ctx2d(out)
-    ctx.translate(out.width / 2, out.height / 2)
-    ctx.rotate((dir * Math.PI) / 2)
-    ctx.drawImage(c, -c.width / 2, -c.height / 2)
-    replaceWith(out)
-  }
-  const flip = (horizontal: boolean) => {
-    const c = canvasRef.current!
-    const out = makeCanvas(c.width, c.height)
-    const ctx = ctx2d(out)
-    if (horizontal) ctx.setTransform(-1, 0, 0, 1, c.width, 0)
-    else ctx.setTransform(1, 0, 0, -1, 0, c.height)
-    ctx.drawImage(c, 0, 0)
-    replaceWith(out)
-  }
+  const rotate = (dir: 1 | -1) =>
+    replaceWith((c) => {
+      const out = makeCanvas(c.height, c.width)
+      const ctx = ctx2d(out)
+      ctx.translate(out.width / 2, out.height / 2)
+      ctx.rotate((dir * Math.PI) / 2)
+      ctx.drawImage(c, -c.width / 2, -c.height / 2)
+      return out
+    })
+  const flip = (horizontal: boolean) =>
+    replaceWith((c) => {
+      const out = makeCanvas(c.width, c.height)
+      const ctx = ctx2d(out)
+      if (horizontal) ctx.setTransform(-1, 0, 0, 1, c.width, 0)
+      else ctx.setTransform(1, 0, 0, -1, 0, c.height)
+      ctx.drawImage(c, 0, 0)
+      return out
+    })
   const applyResize = () => {
     const c = canvasRef.current!
     const w = Math.round(resizeW)
     const h = Math.round(resizeH)
     if (!(w >= 1 && h >= 1 && w <= 16384 && h <= 16384) || (w === c.width && h === c.height)) return
+    replaceWith((layer) => resized(layer, w, h))
+  }
+  const resized = (c: HTMLCanvasElement, w: number, h: number) => {
     let src: HTMLCanvasElement = c
     if (smooth) {
       // halve step by step for good-quality downscaling
@@ -1519,7 +1714,7 @@ export default function ImageEditor({
     ctx.imageSmoothingEnabled = smooth
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(src, 0, 0, w, h)
-    replaceWith(out)
+    return out
   }
   const setW = (w: number) => {
     setResizeW(w)
@@ -1550,6 +1745,119 @@ export default function ImageEditor({
     commitMasked(out)
   }
 
+  // ---- layers ------------------------------------------------------------------------
+  /** The visible layers merged (what gets saved). */
+  const flattened = () => {
+    const ls = layersRef.current
+    const c = canvasRef.current!
+    if (ls.length === 1 && ls[0].visible && ls[0].opacity === 100) return c
+    const out = makeCanvas(c.width, c.height)
+    const o = ctx2d(out)
+    for (const l of ls) {
+      if (!l.visible) continue
+      o.globalAlpha = l.opacity / 100
+      o.drawImage(l.canvas, 0, 0)
+    }
+    return out
+  }
+  /** Apply a floating paste / transform before the layer stack changes. */
+  const settle = () => floatingRef.current && commitFloating()
+  const activeIndex = () => layersRef.current.findIndex((l) => l.id === activeRef.current)
+  const addLayer = (record = true) => {
+    settle()
+    const c = canvasRef.current!
+    const n = layerSeq.current++
+    const l: Layer = { id: `L${n}-${Date.now()}`, name: `레이어 ${n}`, canvas: makeCanvas(c.width, c.height), visible: true, opacity: 100 }
+    const list = [...layersRef.current]
+    list.splice(activeIndex() + 1, 0, l)
+    setLayers(list, l.id)
+    if (record) commit([l.id])
+    return l
+  }
+  const duplicateLayer = () => {
+    settle()
+    const src = layersRef.current[activeIndex()]
+    const l: Layer = { ...src, id: `L${layerSeq.current++}-${Date.now()}`, name: `${src.name} 복사`, canvas: makeCanvas(src.canvas.width, src.canvas.height) }
+    ctx2d(l.canvas).drawImage(src.canvas, 0, 0)
+    const list = [...layersRef.current]
+    list.splice(activeIndex() + 1, 0, l)
+    setLayers(list, l.id)
+    commit([l.id])
+  }
+  const deleteLayer = () => {
+    settle()
+    const list = [...layersRef.current]
+    if (list.length < 2) return
+    const i = activeIndex()
+    list.splice(i, 1)
+    setLayers(list, list[Math.max(0, i - 1)].id)
+    commit([])
+  }
+  const moveLayer = (d: 1 | -1) => {
+    settle()
+    const list = [...layersRef.current]
+    const i = activeIndex()
+    const j = i + d
+    if (j < 0 || j >= list.length) return
+    ;[list[i], list[j]] = [list[j], list[i]]
+    setLayers(list, activeRef.current)
+    commit([])
+  }
+  const mergeDown = () => {
+    settle()
+    const list = [...layersRef.current]
+    const i = activeIndex()
+    if (i < 1) return
+    const top = list[i]
+    const below = list[i - 1]
+    const ctx = ctx2d(below.canvas)
+    ctx.save()
+    ctx.globalAlpha = top.visible ? top.opacity / 100 : 0
+    ctx.drawImage(top.canvas, 0, 0)
+    ctx.restore()
+    list.splice(i, 1)
+    setLayers(list, below.id)
+    commit([below.id])
+  }
+  const flattenLayers = async () => {
+    settle()
+    const ls = layersRef.current
+    if (ls.length < 2) return
+    if (
+      ls.some((l) => !l.visible) &&
+      !(await confirm({ title: '레이어 합치기', message: '숨긴 레이어는 버려집니다. 합칠까요?', confirmText: '합치기' }))
+    )
+      return
+    const out = flattened()
+    const bottom = ls[0]
+    const ctx = ctx2d(bottom.canvas)
+    ctx.clearRect(0, 0, bottom.canvas.width, bottom.canvas.height)
+    ctx.drawImage(out, 0, 0)
+    setLayers([{ ...bottom, visible: true, opacity: 100 }], bottom.id)
+    commit([bottom.id])
+  }
+  const selectLayer = (id: string) => {
+    if (id === activeRef.current) return
+    settle()
+    setLayers(layersRef.current, id)
+  }
+  const setLayerProp = (id: string, patch: Partial<Pick<Layer, 'visible' | 'opacity'>>) =>
+    setLayers(
+      layersRef.current.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+      activeRef.current,
+    )
+  const renameLayer = (id: string, name: string) => {
+    setRenamingLayer(null)
+    const n = name.trim()
+    const l = layersRef.current.find((x) => x.id === id)
+    if (!n || !l || l.name === n) return
+    setLayers(
+      layersRef.current.map((x) => (x.id === id ? { ...x, name: n } : x)),
+      activeRef.current,
+    )
+    commit([])
+  }
+
   // ---- save / navigation ----------------------------------------------------------
   const save = async (): Promise<boolean> => {
     if (saving || loading || loadError) return false
@@ -1566,7 +1874,7 @@ export default function ImageEditor({
     setSaving(true)
     try {
       const blob = await new Promise<Blob>((res, rej) =>
-        canvasRef.current!.toBlob((b) => (b ? res(b) : rej(new Error('PNG 변환 실패'))), 'image/png'),
+        flattened().toBlob((b) => (b ? res(b) : rej(new Error('PNG 변환 실패'))), 'image/png'),
       )
       const r = await api.editImage(dataset, item.path, blob, saveMode === 'new' ? saveName.trim() : '', hasFlip && updateFlip)
       savedAt.current = hIndex.current
@@ -1684,6 +1992,7 @@ export default function ImageEditor({
     else if (k === 'm') setTool('rect')
     else if (k === 'l') setTool('lasso')
     else if (k === 'b') setTool('brush')
+    else if (k === 'u') setTool('shape')
     else if (k === 'e') setTool('eraser')
     else if (k === 'g') setTool('fill')
     else if (k === 'i') setTool('picker')
@@ -1734,6 +2043,7 @@ export default function ImageEditor({
   const tools: [Tool, string, string][] = [
     ['brush', '🖌 브러시', 'B'],
     ['eraser', '⌫ 지우개', 'E'],
+    ['shape', '◺ 도형', 'U'],
     ['fill', '🪣 채우기', 'G'],
     ['picker', '💧 스포이드', 'I'],
     ['rect', '▭ 사각형 선택', 'M'],
@@ -1789,18 +2099,31 @@ export default function ImageEditor({
                 onPointerLeave={() => setCursor(null)}
               >
                 {refImg}
-                <canvas
-                  ref={canvasRef}
-                  className={refOn && prefs.refMode === 'under' ? 'ie-main' : 'checker ie-main'}
+                <div
+                  className={`ie-layers ${refOn && prefs.refMode === 'under' ? '' : 'checker'}`}
                   style={{
                     opacity: refOn && prefs.refMode === 'under' ? prefs.editOpacity / 100 : undefined,
                     width: size.w * fit,
                     height: size.h * fit,
-                    imageRendering: scale >= 2 ? 'pixelated' : undefined,
-                    filter,
                     visibility: loading ? 'hidden' : undefined,
                   }}
-                />
+                >
+                  {layers.map((l, i) => (
+                    <div
+                      key={l.id}
+                      className="ie-layer"
+                      style={{ zIndex: i, opacity: l.opacity / 100, visibility: l.visible ? undefined : 'hidden' }}
+                      ref={(el) => {
+                        // each layer shows its own canvas element; the active one is canvasRef
+                        if (!el) return
+                        if (l.canvas.parentElement !== el) el.replaceChildren(l.canvas)
+                        l.canvas.className = l.id === activeId ? 'ie-main' : ''
+                        l.canvas.style.imageRendering = scale >= 2 ? 'pixelated' : ''
+                        l.canvas.style.filter = l.id === activeId && filter ? filter : ''
+                      }}
+                    />
+                  ))}
+                </div>
                 {hasMask && adjActive && (
                   <canvas
                     ref={adjPrevRef}
@@ -2103,6 +2426,86 @@ export default function ImageEditor({
               </div>
             </div>
 
+            <div className="pe-group small">
+              <div className="pe-label">레이어</div>
+              <div className="ie-layer-list">
+                {[...layers].reverse().map((l) => (
+                  <div
+                    key={l.id}
+                    className={`ie-layer-row ${l.id === activeId ? 'active' : ''}`}
+                    onClick={() => selectLayer(l.id)}
+                    onDoubleClick={() => setRenamingLayer(l.id)}
+                    title="클릭: 선택 · 더블클릭: 이름 바꾸기"
+                  >
+                    <button
+                      className="ghost ie-eye"
+                      title={l.visible ? '숨기기' : '보이기'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setLayerProp(l.id, { visible: !l.visible })
+                      }}
+                    >
+                      {l.visible ? '👁' : '◌'}
+                    </button>
+                    {renamingLayer === l.id ? (
+                      <input
+                        autoFocus
+                        defaultValue={l.name}
+                        onClick={(e) => e.stopPropagation()}
+                        onBlur={(e) => renameLayer(l.id, e.target.value)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') renameLayer(l.id, e.currentTarget.value)
+                          else if (e.key === 'Escape') setRenamingLayer(null)
+                        }}
+                      />
+                    ) : (
+                      <span className={`ie-layer-name ${l.visible ? '' : 'muted'}`}>{l.name}</span>
+                    )}
+                    {l.opacity < 100 && <span className="muted">{l.opacity}%</span>}
+                  </div>
+                ))}
+              </div>
+              {(() => {
+                const a = layers.find((l) => l.id === activeId)
+                return (
+                  a && (
+                    <label className="row">
+                      불투명도
+                      <input type="range" min={0} max={100} value={a.opacity} onChange={(e) => setLayerProp(a.id, { opacity: +e.target.value })} />
+                      {a.opacity}%
+                    </label>
+                  )
+                )
+              })()}
+              <div className="row wrap">
+                <button className="chip" onClick={() => addLayer()} title="선택한 레이어 위에 빈 레이어 추가">
+                  ＋ 새 레이어
+                </button>
+                <button className="chip" onClick={duplicateLayer}>
+                  ⧉ 복제
+                </button>
+                <button className="chip" onClick={() => moveLayer(1)} disabled={layers[layers.length - 1]?.id === activeId} title="위로">
+                  ▲
+                </button>
+                <button className="chip" onClick={() => moveLayer(-1)} disabled={layers[0]?.id === activeId} title="아래로">
+                  ▼
+                </button>
+                <button className="chip" onClick={mergeDown} disabled={layers[0]?.id === activeId} title="바로 아래 레이어와 합치기">
+                  ⤓ 아래로 합치기
+                </button>
+                <button className="chip" onClick={flattenLayers} disabled={layers.length < 2}>
+                  ⧈ 모두 합치기
+                </button>
+                <button className="chip danger" onClick={deleteLayer} disabled={layers.length < 2}>
+                  🗑 삭제
+                </button>
+              </div>
+              <span className="muted">
+                그리기·지우기·채우기·선택 편집은 선택한 레이어에만 적용됩니다. 저장하면 보이는 레이어를 합쳐서 저장합니다.
+              </span>
+            </div>
+
             {ref && (
               <div className="pe-group small ie-refbox">
                 <div className="pe-label">비교 이미지 함께 보기</div>
@@ -2148,7 +2551,7 @@ export default function ImageEditor({
                 <span className="muted">투명도는 화면 표시용이며 저장되는 이미지에는 영향이 없습니다.</span>
               </div>
             )}
-            {(brushTool || tool === 'fill' || tool === 'picker' || tool === 'lasso' || tool === 'rect') && (
+            {(brushTool || tool === 'shape' || tool === 'fill' || tool === 'picker' || tool === 'lasso' || tool === 'rect') && (
               <div className="pe-group">
                 <div className="pe-label">색</div>
                 <div className="row small">
@@ -2174,6 +2577,56 @@ export default function ImageEditor({
               </div>
             )}
 
+            {tool === 'shape' && (
+              <div className="pe-group small">
+                <div className="row wrap">
+                  {(
+                    [
+                      ['line', '╱ 선'],
+                      ['arrow', '➚ 화살표'],
+                      ['rect', '▭ 사각형'],
+                      ['ellipse', '◯ 원'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <button key={k} className={`chip ${prefs.shape === k ? 'active' : ''}`} onClick={() => setPrefs({ shape: k })}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="row">
+                  두께
+                  <input type="range" min={1} max={50} value={Math.min(50, prefs.shapeWidth)} onChange={(e) => setPrefs({ shapeWidth: +e.target.value })} />
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={prefs.shapeWidth}
+                    onChange={(e) => setPrefs({ shapeWidth: Math.max(1, Math.min(200, Math.round(+e.target.value) || 1)) })}
+                  />
+                  px
+                </label>
+                {(prefs.shape === 'rect' || prefs.shape === 'ellipse') && (
+                  <label className="check">
+                    <input type="checkbox" checked={prefs.shapeFill} onChange={(e) => setPrefs({ shapeFill: e.target.checked })} />
+                    안을 채우기 (끄면 테두리만)
+                  </label>
+                )}
+                <label className="row">
+                  불투명도
+                  <input type="range" min={1} max={100} value={prefs.opacity} onChange={(e) => setPrefs({ opacity: +e.target.value })} />
+                  {prefs.opacity}%
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={prefs.hard} onChange={(e) => setPrefs({ hard: e.target.checked })} />
+                  픽셀 단위 (가장자리 부드럽게 하지 않음 · 마스크용)
+                </label>
+                <label className="check">
+                  <input type="checkbox" checked={prefs.shapeNewLayer} onChange={(e) => setPrefs({ shapeNewLayer: e.target.checked })} />
+                  도형마다 새 레이어에 그리기
+                </label>
+                <span className="muted">드래그해서 그립니다 · Shift: 45° 선 / 정사각형·정원 · 선택 영역·편집 가능 영역 안에만 그려짐</span>
+              </div>
+            )}
             {brushTool && (
               <div className="pe-group small">
                 <label className="row">
