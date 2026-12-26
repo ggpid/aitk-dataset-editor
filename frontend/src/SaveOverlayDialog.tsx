@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, type CompareOptions } from './api'
+import { blendLabel, type Blend } from './blend'
 import { CancelledError, useJobs } from './jobs'
 import { previewName } from './RenameDialog'
 import { errorText, Modal, useUi } from './ui'
@@ -11,6 +12,7 @@ export default function SaveOverlayDialog({
   keys,
   scopeLabel,
   opacity,
+  blend,
   stretch,
   opts,
   onClose,
@@ -21,6 +23,7 @@ export default function SaveOverlayDialog({
   keys: string[]
   scopeLabel: string
   opacity: number // 0..100
+  blend: Blend
   stretch: boolean
   opts: CompareOptions
   onClose: () => void
@@ -28,7 +31,7 @@ export default function SaveOverlayDialog({
 }) {
   const { toast } = useUi()
   const { runJob } = useJobs()
-  const [value, setValue] = useState(`${a}__${b}_overlay${opacity}`)
+  const [value, setValue] = useState(`${a}__${b}_overlay${opacity}${blend === 'normal' ? '' : `_${blend}`}`)
   const [captions, setCaptions] = useState<'a' | 'b' | 'none'>('a')
   const [saving, setSaving] = useState(false)
   const final = previewName(value)
@@ -40,7 +43,7 @@ export default function SaveOverlayDialog({
     let started: Awaited<ReturnType<typeof api.saveOverlay>>
     try {
       // Name problems come back here, so the dialog stays open for them.
-      started = await api.saveOverlay({ a, b, name: value, opacity: opacity / 100, stretch, captions, keys, ...opts })
+      started = await api.saveOverlay({ a, b, name: value, opacity: opacity / 100, blend, stretch, captions, keys, ...opts })
     } catch (e) {
       toast(errorText(e), 'error')
       setSaving(false)
@@ -75,7 +78,7 @@ export default function SaveOverlayDialog({
             대상: <b>{scopeLabel}</b>
           </li>
           <li>
-            A <b>{a}</b> 위에 B <b>{b}</b> 를 투명도 <b>{opacity}%</b> 로 겹침 ·{' '}
+            A <b>{a}</b> 위에 B <b>{b}</b> 를 투명도 <b>{opacity}%</b>, 혼합 모드 <b>{blendLabel(blend)}</b> 로 겹침 ·{' '}
             {stretch ? 'B를 A 크기에 맞춤' : 'B를 A 안에 비율 유지로 맞춤'}
           </li>
           <li className="muted">원본 해상도로 저장되며 파일 이름·하위폴더·형식은 A 를 따릅니다.</li>

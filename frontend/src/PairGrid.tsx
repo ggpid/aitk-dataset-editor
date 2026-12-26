@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { CompareOptions, Pair } from './api'
 import { Media, OpenDetailButton } from './components'
+import { BLENDS, type Blend } from './blend'
 import SaveOverlayDialog from './SaveOverlayDialog'
 import { useIncremental } from './ui'
 
@@ -20,6 +21,7 @@ const PREFS_KEY = 'aitk-editor.pairgrid'
 interface Prefs {
   mode: Mode
   opacity: number
+  blend: Blend
   swipe: number
   stretch: boolean
   size: number
@@ -27,7 +29,7 @@ interface Prefs {
 }
 
 function loadPrefs(): Prefs {
-  const d: Prefs = { mode: 'overlay', opacity: 50, swipe: 50, stretch: true, size: 220, blinkMs: 700 }
+  const d: Prefs = { mode: 'overlay', opacity: 50, blend: 'normal', swipe: 50, stretch: true, size: 220, blinkMs: 700 }
   try {
     return { ...d, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
   } catch {
@@ -79,7 +81,10 @@ export default function PairGrid({
 
   const { mode } = prefs
   const topStyle: CSSProperties = { objectFit: prefs.stretch ? 'fill' : 'contain' }
-  if (mode === 'overlay') topStyle.opacity = prefs.opacity / 100
+  if (mode === 'overlay') {
+    topStyle.opacity = prefs.opacity / 100
+    if (prefs.blend !== 'normal') topStyle.mixBlendMode = prefs.blend
+  }
   if (mode === 'diff') topStyle.mixBlendMode = 'difference'
   if (mode === 'blink') topStyle.opacity = blinkB ? 1 : 0
   if (mode === 'a') topStyle.opacity = 0
@@ -100,6 +105,18 @@ export default function PairGrid({
             B 투명도
             <input type="range" min={0} max={100} value={prefs.opacity} onChange={(e) => set({ opacity: +e.target.value })} />
             <span className="num">{prefs.opacity}%</span>
+          </label>
+        )}
+        {mode === 'overlay' && (
+          <label className="slider" title="B를 A 위에 겹치는 방식 (포토샵 레이어 혼합 모드)">
+            혼합
+            <select value={prefs.blend} onChange={(e) => set({ blend: e.target.value as Blend })}>
+              {BLENDS.map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
           </label>
         )}
         {mode === 'swipe' && (
@@ -168,6 +185,7 @@ export default function PairGrid({
           keys={selected.size ? [...selected] : pairs.map((p) => p.key)}
           scopeLabel={selected.size ? `선택한 ${selected.size}쌍` : `보이는 짝 전체 ${pairs.length}쌍`}
           opacity={prefs.opacity}
+          blend={prefs.blend}
           stretch={prefs.stretch}
           opts={opts}
           onClose={() => setSaving(false)}

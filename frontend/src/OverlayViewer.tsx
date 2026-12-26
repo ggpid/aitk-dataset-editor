@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { BLENDS, type Blend } from './blend'
 import { downloadUrl, fileUrl, triggerDownload, type Item, type Pair } from './api'
 import { CaptionEditor, useArrowKeys } from './components'
 import { isEditable } from './ImageEditor'
@@ -38,7 +39,7 @@ async function renderView(
   aSrc: string,
   bSrc: string,
   mode: Mode,
-  opts: { opacity: number; fit: Fit; swipe: number; showing: 'a' | 'b' | null },
+  opts: { opacity: number; blend: Blend; fit: Fit; swipe: number; showing: 'a' | 'b' | null },
 ): Promise<Blob> {
   const [A, B] = await Promise.all([loadImage(aSrc), loadImage(bSrc)])
   const W = A.naturalWidth
@@ -88,7 +89,10 @@ async function renderView(
     } else {
       drawA()
       if (mode === 'diff') ctx.globalCompositeOperation = 'difference'
-      else ctx.globalAlpha = opts.opacity / 100
+      else {
+        ctx.globalAlpha = opts.opacity / 100
+        if (opts.blend !== 'normal') ctx.globalCompositeOperation = opts.blend
+      }
       drawB()
     }
   }
@@ -97,12 +101,12 @@ async function renderView(
   )
 }
 
-function loadPrefs(): { mode: Mode; opacity: number; fit: Fit } {
+function loadPrefs(): { mode: Mode; opacity: number; blend: Blend; fit: Fit } {
   try {
     const v = JSON.parse(localStorage.getItem(MODE_KEY) ?? '{}')
-    return { mode: v.mode ?? 'overlay', opacity: v.opacity ?? 50, fit: v.fit ?? 'stretch' }
+    return { mode: v.mode ?? 'overlay', opacity: v.opacity ?? 50, blend: v.blend ?? 'normal', fit: v.fit ?? 'stretch' }
   } catch {
-    return { mode: 'overlay', opacity: 50, fit: 'stretch' }
+    return { mode: 'overlay', opacity: 50, blend: 'normal', fit: 'stretch' }
   }
 }
 
@@ -131,6 +135,7 @@ export default function OverlayViewer({
   const prefs = useRef(loadPrefs()).current
   const [mode, setMode] = useState<Mode>(prefs.mode)
   const [opacity, setOpacity] = useState(prefs.opacity)
+  const [blend, setBlend] = useState<Blend>(prefs.blend)
   const [fit, setFit] = useState<Fit>(prefs.fit)
   const [swipe, setSwipe] = useState(50)
   const [blinkB, setBlinkB] = useState(false)
@@ -145,11 +150,11 @@ export default function OverlayViewer({
 
   useEffect(() => {
     try {
-      localStorage.setItem(MODE_KEY, JSON.stringify({ mode, opacity, fit }))
+      localStorage.setItem(MODE_KEY, JSON.stringify({ mode, opacity, blend, fit }))
     } catch {
       /* ignore */
     }
-  }, [mode, opacity, fit])
+  }, [mode, opacity, blend, fit])
 
   useEffect(() => setSizes({}), [pair.key])
 
@@ -184,7 +189,10 @@ export default function OverlayViewer({
     sizes.a && sizes.b && (sizes.a[0] !== sizes.b[0] || sizes.a[1] !== sizes.b[1])
 
   const topStyle: CSSProperties = { objectFit: fit === 'stretch' ? 'fill' : 'contain' }
-  if (mode === 'overlay') topStyle.opacity = opacity / 100
+  if (mode === 'overlay') {
+    topStyle.opacity = opacity / 100
+    if (blend !== 'normal') topStyle.mixBlendMode = blend
+  }
   if (mode === 'swipe') topStyle.clipPath = `inset(0 0 0 ${swipe}%)`
   if (mode === 'diff') topStyle.mixBlendMode = 'difference'
   if (mode === 'blink') topStyle.opacity = blinkB ? 1 : 0
@@ -216,6 +224,18 @@ export default function OverlayViewer({
               B 투명도
               <input type="range" min={0} max={100} value={opacity} onChange={(e) => setOpacity(+e.target.value)} />
               <span className="num">{opacity}%</span>
+            </label>
+          )}
+          {mode === 'overlay' && (
+            <label className="slider" title="B를 A 위에 겹치는 방식 (포토샵 레이어 혼합 모드)">
+              혼합
+              <select value={blend} onChange={(e) => setBlend(e.target.value as Blend)}>
+                {BLENDS.map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </label>
           )}
           {mode === 'swipe' && (
@@ -279,12 +299,12 @@ export default function OverlayViewer({
             onClick={async () => {
               setRendering(true)
               try {
-                const blob = await renderView(fileUrl(a, pair.a), fileUrl(b, pair.b), mode, { opacity, fit, swipe, showing })
+                const blob = await renderView(fileUrl(a, pair.a), fileUrl(b, pair.b), mode, { opacity, blend, fit, swipe, showing })
                 const url = URL.createObjectURL(blob)
                 // Mode tag in the file name, e.g. p1_overlay50.png / p1_swipe25.png / p1_B.png
                 const tag =
                   mode === 'overlay'
-                    ? `overlay${opacity}`
+                    ? `overlay${opacity}${blend === 'normal' ? '' : `_${blend}`}`
                     : mode === 'swipe'
                       ? `swipe${Math.round(swipe)}`
                       : mode === 'a' || mode === 'b' || mode === 'blink'

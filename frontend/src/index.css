@@ -2172,3 +2172,9 @@ main > .spinner {
   cursor: crosshair;
   touch-action: none;
 }
+
+/* blend modes mix B only with A, not the page behind the stage */
+.pg-stage,
+.ov-stage {
+  isolation: isolate;
+}

@@ -385,6 +385,35 @@ def test_save_overlay(env):
 
     assert client.post("/api/compare/save-overlay", json={"a": "oa", "b": "ob", "name": "mix", "opacity": 0.5}).status_code == 409
 
+    # blend modes: multiply / screen of A (200,0,0) and B (0,0,200), full opacity
+    r = wait(client, client.post("/api/compare/save-overlay", json={
+        "a": "oa", "b": "ob", "name": "mul", "opacity": 1.0, "blend": "multiply", "keys": ["p1"]}))
+    with Image.open(aitk / "datasets" / "mul" / "p1.jpg") as im:
+        assert all(v < 6 for v in im.getpixel((1, 1)))  # red x blue = black
+    r = wait(client, client.post("/api/compare/save-overlay", json={
+        "a": "oa", "b": "ob", "name": "scr", "opacity": 0.5, "blend": "screen", "keys": ["p1"]}))
+    with Image.open(aitk / "datasets" / "scr" / "p1.jpg") as im:
+        r_, g_, b_ = im.getpixel((1, 1))
+        assert abs(r_ - 200) < 6 and g_ < 6 and abs(b_ - 100) < 6  # screen = (200,0,200), half over A
+    assert client.post("/api/compare/save-overlay", json={
+        "a": "oa", "b": "ob", "name": "bad", "opacity": 1, "blend": "nope"}).status_code == 422
+
+
+def test_blend_colors_match_spec():
+    import numpy as np
+    from app.overlay import blend_colors
+    cb = np.array([[[0.2, 0.5, 0.9]]])
+    cs = np.array([[[0.6, 0.3, 0.1]]])
+    assert np.allclose(blend_colors("multiply", cb, cs), cb * cs)
+    assert np.allclose(blend_colors("overlay", cb, cs), [[[0.24, 0.3, 0.82]]])
+    assert np.allclose(blend_colors("difference", cb, cs), [[[0.4, 0.2, 0.8]]])
+    for m in ("hue", "saturation", "color", "luminosity", "soft-light", "color-dodge", "color-burn"):
+        out = blend_colors(m, cb, cs)
+        assert out.shape == cb.shape and np.all(out >= -1e-9) and np.all(out <= 1 + 1e-9)
+    # luminosity keeps the backdrop's colour with the source's luminance
+    lum = lambda c: c[..., 0] * 0.3 + c[..., 1] * 0.59 + c[..., 2] * 0.11  # noqa: E731
+    assert np.allclose(lum(blend_colors("luminosity", cb, cs)), lum(cs))
+
 
 def test_file_download(env):
     client, aitk = env

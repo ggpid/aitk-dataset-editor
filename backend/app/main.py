@@ -590,6 +590,7 @@ class SaveOverlayBody(BaseModel):
     b: str
     name: str
     opacity: float  # 0..1, B over A
+    blend: overlay.BlendMode = "normal"  # how B is blended onto A (CSS mix-blend-mode names)
     stretch: bool = True
     captions: Literal["a", "b", "none"] = "a"
     keys: list[str] | None = None  # pair keys to include; None = all pairs
@@ -612,7 +613,7 @@ def save_overlay(body: SaveOverlayBody):
             [new],
             lambda j: overlay.save_overlay_dataset(
                 s, body.a, body.b, new, body.opacity, body.stretch, body.captions,
-                body.keys, body.ignore_case, body.ignore_folders, j,
+                body.keys, body.ignore_case, body.ignore_folders, j, body.blend,
             ),
         )
     )

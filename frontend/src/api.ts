@@ -357,6 +357,7 @@ export const api = {
       b: string
       name: string
       opacity: number
+      blend: import('./blend').Blend
       stretch: boolean
       captions: 'a' | 'b' | 'none'
       keys: string[]
