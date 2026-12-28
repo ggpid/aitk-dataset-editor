@@ -513,8 +513,12 @@ _ZIP_STORED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".
 
 
 @app.get("/api/datasets/{name}/zip")
-def download_zip(name: str):
-    """The whole dataset folder (sub-folders included, hidden files skipped) as ``<name>.zip``."""
+def download_zip(name: str, skip_numbered: bool = False):
+    """The whole dataset folder (sub-folders included, hidden files skipped) as ``<name>.zip``.
+
+    ``skip_numbered``: leave out files whose name ends in ``_1`` … ``_9`` (``cat_2.png``, ``cat_2.txt``).
+    """
+    import re
     import tempfile
     import zipfile
 
@@ -526,6 +530,8 @@ def download_zip(name: str):
             for p in sorted(root.rglob("*")):
                 rel = p.relative_to(root)
                 if any(part.startswith(".") for part in rel.parts) or not p.is_file():
+                    continue
+                if skip_numbered and re.search(r"_[1-9]$", p.stem):
                     continue
                 method = zipfile.ZIP_STORED if p.suffix.lower() in _ZIP_STORED_EXTS else zipfile.ZIP_DEFLATED
                 zf.write(p, f"{name}/{rel.as_posix()}", compress_type=method)

@@ -1,7 +1,8 @@
 import { filesFromDrop } from '../dropfiles'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, datasetZipUrl, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
+import ZipDialog from '../ZipDialog'
+import { api, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
 import { CaptionEditor, Media, OpenDetailButton, useArrowKeys } from '../components'
 import AlphaMaskDialog from '../AlphaMaskDialog'
 import DenoiseDialog from '../DenoiseDialog'
@@ -34,6 +35,7 @@ export default function DatasetPage() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
+  const [zipping, setZipping] = useState(false)
   const [copyingSel, setCopyingSel] = useState<string[] | null>(null)
   const [alphaMasking, setAlphaMasking] = useState(false)
   const [denoising, setDenoising] = useState(false)
@@ -272,10 +274,7 @@ export default function DatasetPage() {
             ⧉ 복제
           </button>
           <button
-            onClick={() => {
-              triggerDownload(datasetZipUrl(name))
-              toast('ZIP 을 만드는 중입니다. 데이터셋이 크면 다운로드가 시작될 때까지 조금 걸립니다.', 'info')
-            }}
+            onClick={() => setZipping(true)}
             title="데이터셋 폴더 전체(하위 폴더·캡션 포함)를 ZIP 으로 다운로드"
           >
             ⬇ ZIP
@@ -533,6 +532,7 @@ export default function DatasetPage() {
           }}
         />
       )}
+      {zipping && <ZipDialog dataset={name} items={items ?? []} onClose={() => setZipping(false)} />}
       {duplicating && (
         <DuplicateDialog
           name={name}

@@ -626,7 +626,8 @@ export const fileUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${q
 export const downloadUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${qs({ path: item.path, download: true })}`
 
 /** URL that downloads the whole dataset folder as <name>.zip. */
-export const datasetZipUrl = (dataset: string) => `${ds(dataset)}/zip`
+export const datasetZipUrl = (dataset: string, o: { skipNumbered?: boolean } = {}) =>
+  `${ds(dataset)}/zip${o.skipNumbered ? `?${qs({ skip_numbered: true })}` : ''}`
 
 /** Start a download of a URL or blob without leaving the page. */
 export function triggerDownload(href: string, filename?: string) {

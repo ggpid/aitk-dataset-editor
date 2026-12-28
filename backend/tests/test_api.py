@@ -430,6 +430,11 @@ def test_dataset_zip(env):
     zf = zipfile.ZipFile(io.BytesIO(r.content))
     assert sorted(zf.namelist()) == ["zipme/a.png", "zipme/a.txt", "zipme/sub/b.jpg"]
     assert zf.read("zipme/a.txt") == b"cap"
+    make_img(d / "a_3.png"); (d / "a_3.txt").write_text("cap3"); make_img(d / "a_10.png")
+    zf = zipfile.ZipFile(io.BytesIO(client.get("/api/datasets/zipme/zip").content))
+    assert "zipme/a_3.png" in zf.namelist()
+    zf = zipfile.ZipFile(io.BytesIO(client.get("/api/datasets/zipme/zip", params={"skip_numbered": True}).content))
+    assert sorted(zf.namelist()) == ["zipme/a.png", "zipme/a.txt", "zipme/a_10.png", "zipme/sub/b.jpg"]
     assert client.get("/api/datasets/nope/zip").status_code == 404
 
 
