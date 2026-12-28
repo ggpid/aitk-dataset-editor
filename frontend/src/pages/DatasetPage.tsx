@@ -1,7 +1,7 @@
 import { filesFromDrop } from '../dropfiles'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
+import { api, datasetZipUrl, downloadUrl, triggerDownload, type Item, type PatternList } from '../api'
 import { CaptionEditor, Media, OpenDetailButton, useArrowKeys } from '../components'
 import AlphaMaskDialog from '../AlphaMaskDialog'
 import DenoiseDialog from '../DenoiseDialog'
@@ -270,6 +270,15 @@ export default function DatasetPage() {
           </button>
           <button onClick={() => setDuplicating(true)} disabled={busy}>
             ⧉ 복제
+          </button>
+          <button
+            onClick={() => {
+              triggerDownload(datasetZipUrl(name))
+              toast('ZIP 을 만드는 중입니다. 데이터셋이 크면 다운로드가 시작될 때까지 조금 걸립니다.', 'info')
+            }}
+            title="데이터셋 폴더 전체(하위 폴더·캡션 포함)를 ZIP 으로 다운로드"
+          >
+            ⬇ ZIP
           </button>
           <button onClick={() => fileInput.current?.click()} disabled={busy}>
             ⬆ 업로드

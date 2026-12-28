@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -505,6 +506,36 @@ def remove_flips(name: str):
     s = store()
     s.dataset_dir(name)
     return job_response(jobs.start("remove_flips", f"'{name}' _flip 제거", [name], lambda j: s.remove_flips(name, j)))
+
+
+# Already-compressed formats are stored as is (deflating them only costs time).
+_ZIP_STORED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".zip", ".safetensors"}
+
+
+@app.get("/api/datasets/{name}/zip")
+def download_zip(name: str):
+    """The whole dataset folder (sub-folders included, hidden files skipped) as ``<name>.zip``."""
+    import tempfile
+    import zipfile
+
+    root = store().dataset_dir(name)
+    fd, tmp = tempfile.mkstemp(prefix="aitk-zip-", suffix=".zip")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp, "w", allowZip64=True) as zf:
+            for p in sorted(root.rglob("*")):
+                rel = p.relative_to(root)
+                if any(part.startswith(".") for part in rel.parts) or not p.is_file():
+                    continue
+                method = zipfile.ZIP_STORED if p.suffix.lower() in _ZIP_STORED_EXTS else zipfile.ZIP_DEFLATED
+                zf.write(p, f"{name}/{rel.as_posix()}", compress_type=method)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return FileResponse(
+        tmp, media_type="application/zip", filename=f"{name}.zip",
+        headers={"Cache-Control": "no-cache"}, background=BackgroundTask(os.unlink, tmp),
+    )
 
 
 @app.get("/api/datasets/{name}/file")

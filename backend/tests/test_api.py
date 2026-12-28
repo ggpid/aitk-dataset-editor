@@ -415,6 +415,24 @@ def test_blend_colors_match_spec():
     assert np.allclose(lum(blend_colors("luminosity", cb, cs)), lum(cs))
 
 
+def test_dataset_zip(env):
+    import io
+    import zipfile
+    client, aitk = env
+    d = aitk / "datasets" / "zipme"
+    (d / "sub").mkdir(parents=True)
+    make_img(d / "a.png"); (d / "a.txt").write_text("cap")
+    make_img(d / "sub" / "b.jpg")
+    (d / ".hidden").write_text("x")
+    r = client.get("/api/datasets/zipme/zip")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert "zipme.zip" in r.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(r.content))
+    assert sorted(zf.namelist()) == ["zipme/a.png", "zipme/a.txt", "zipme/sub/b.jpg"]
+    assert zf.read("zipme/a.txt") == b"cap"
+    assert client.get("/api/datasets/nope/zip").status_code == 404
+
+
 def test_file_download(env):
     client, aitk = env
     d = aitk / "datasets" / "dl"

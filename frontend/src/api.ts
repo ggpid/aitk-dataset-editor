@@ -625,6 +625,9 @@ export const fileUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${q
 /** URL that makes the browser save the original file (Content-Disposition: attachment). */
 export const downloadUrl = (dataset: string, item: Item) => `${ds(dataset)}/file?${qs({ path: item.path, download: true })}`
 
+/** URL that downloads the whole dataset folder as <name>.zip. */
+export const datasetZipUrl = (dataset: string) => `${ds(dataset)}/zip`
+
 /** Start a download of a URL or blob without leaving the page. */
 export function triggerDownload(href: string, filename?: string) {
   const a = document.createElement('a')
