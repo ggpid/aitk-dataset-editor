@@ -438,6 +438,24 @@ def test_dataset_zip(env):
     assert client.get("/api/datasets/nope/zip").status_code == 404
 
 
+def test_compare_zip(env):
+    import io
+    import zipfile
+    client, aitk = env
+    a, b = aitk / "datasets" / "za", aitk / "datasets" / "zb"
+    (a / "s").mkdir(parents=True); b.mkdir(parents=True)
+    make_img(a / "s" / "p.png"); (a / "s" / "p.txt").write_text("ca"); make_img(a / "q.png")
+    make_img(b / "p.jpg")
+    r = client.post("/api/compare/zip", json={"a": "za", "b": "zb", "paths_a": ["s/p.png"], "paths_b": ["p.jpg"], "filename": "za__zb_paired"})
+    assert r.status_code == 200 and r.json()["count"] == 2
+    d = client.get(r.json()["url"])
+    assert d.status_code == 200 and "za__zb_paired.zip" in d.headers["content-disposition"]
+    assert sorted(zipfile.ZipFile(io.BytesIO(d.content)).namelist()) == ["za/s/p.png", "za/s/p.txt", "zb/p.jpg"]
+    assert client.get(r.json()["url"]).status_code == 404  # one-time
+    assert client.post("/api/compare/zip", json={"a": "za", "b": "zb", "paths_a": ["../zb/p.jpg"]}).status_code == 400
+    assert client.post("/api/compare/zip", json={"a": "za", "b": "zb"}).status_code == 400
+
+
 def test_file_download(env):
     client, aitk = env
     d = aitk / "datasets" / "dl"

@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import alphamask, captions, coloraudit, config, denoise, imageedit, merge, overlay, pattern, renaming, sam, wallmask
+from . import alphamask, captions, coloraudit, config, denoise, imageedit, merge, overlay, pattern, renaming, sam, wallmask, zips
 from .datasets import IMAGE_EXTS, DatasetError, DatasetStore, ResizeSpec, clean_rename_name, compare, parse_rgb
 from .jobs import jobs
 from .thumbs import thumbnail
@@ -508,40 +508,57 @@ def remove_flips(name: str):
     return job_response(jobs.start("remove_flips", f"'{name}' _flip 제거", [name], lambda j: s.remove_flips(name, j)))
 
 
-# Already-compressed formats are stored as is (deflating them only costs time).
-_ZIP_STORED_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".zip", ".safetensors"}
-
-
 @app.get("/api/datasets/{name}/zip")
 def download_zip(name: str, skip_numbered: bool = False):
-    """The whole dataset folder (sub-folders included, hidden files skipped) as ``<name>.zip``.
+    """The whole dataset folder as ``<name>.zip``; ``skip_numbered`` leaves out ``*_1`` … ``*_9`` files."""
+    tmp = zips.zip_dataset(store().dataset_dir(name), name, skip_numbered)
+    return _zip_response(tmp, f"{name}.zip")
 
-    ``skip_numbered``: leave out files whose name ends in ``_1`` … ``_9`` (``cat_2.png``, ``cat_2.txt``).
-    """
-    import re
-    import tempfile
-    import zipfile
 
-    root = store().dataset_dir(name)
-    fd, tmp = tempfile.mkstemp(prefix="aitk-zip-", suffix=".zip")
-    os.close(fd)
-    try:
-        with zipfile.ZipFile(tmp, "w", allowZip64=True) as zf:
-            for p in sorted(root.rglob("*")):
-                rel = p.relative_to(root)
-                if any(part.startswith(".") for part in rel.parts) or not p.is_file():
-                    continue
-                if skip_numbered and re.search(r"_[1-9]$", p.stem):
-                    continue
-                method = zipfile.ZIP_STORED if p.suffix.lower() in _ZIP_STORED_EXTS else zipfile.ZIP_DEFLATED
-                zf.write(p, f"{name}/{rel.as_posix()}", compress_type=method)
-    except BaseException:
-        os.unlink(tmp)
-        raise
+def _zip_response(tmp: str, filename: str) -> FileResponse:
     return FileResponse(
-        tmp, media_type="application/zip", filename=f"{name}.zip",
+        tmp, media_type="application/zip", filename=filename,
         headers={"Cache-Control": "no-cache"}, background=BackgroundTask(os.unlink, tmp),
     )
+
+
+class CompareZipBody(BaseModel):
+    a: str
+    b: str
+    paths_a: list[str] = []  # A's items to include (their captions come along)
+    paths_b: list[str] = []
+    filename: str = "compare.zip"
+
+
+@app.post("/api/compare/zip")
+def compare_zip(body: CompareZipBody):
+    """Zip the listed items into ``<A name>/`` and ``<B name>/`` folders; download via the returned url."""
+    s = store()
+    groups = []
+    folder_b = body.b if body.b != body.a else f"{body.b}_B"
+    for folder, ds, paths in ((body.a, body.a, body.paths_a), (folder_b, body.b, body.paths_b)):
+        if not paths:
+            continue
+        root = s.dataset_dir(ds)
+        files = [s.item_path(ds, p) for p in paths]
+        groups.append((folder, root, [f for f in files if f.is_file()]))
+    if not any(g[2] for g in groups):
+        raise DatasetError("다운로드할 항목이 없습니다.")
+    tmp, count = zips.zip_items(groups)
+    try:
+        name = clean_rename_name(body.filename.removesuffix(".zip"))
+    except DatasetError:
+        name = "compare"
+    token = zips.park(tmp, f"{name}.zip")
+    return {"url": f"/api/zip/{token}", "count": count}
+
+
+@app.get("/api/zip/{token}")
+def get_parked_zip(token: str):
+    got = zips.take(token)
+    if got is None or not os.path.isfile(got[0]):
+        raise HTTPException(404, "ZIP 을 찾을 수 없습니다. 다시 시도하세요.")
+    return _zip_response(*got)
 
 
 @app.get("/api/datasets/{name}/file")

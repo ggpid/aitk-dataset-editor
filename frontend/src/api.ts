@@ -364,6 +364,10 @@ export const api = {
     } & CompareOptions,
   ): JobStart<{ name: string; written: number; skipped_non_image: number }> => request('POST', '/api/compare/save-overlay', body),
 
+  /** Zip chosen items of A and B into <A>/ and <B>/ folders; GET the returned url to download. */
+  compareZip: (body: { a: string; b: string; paths_a: string[]; paths_b: string[]; filename: string }) =>
+    request<{ url: string; count: number }>('POST', '/api/compare/zip', body),
+
   masksInfo: (body: MaskSource) => request<MaskInfo>('POST', '/api/compare/masks/info', body),
   masksPreview: async (
     body: MaskSource & { key: string; params: MaskParams; overlay_color: string; overlay_opacity: number; overlay: boolean },

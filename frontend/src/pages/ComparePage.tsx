@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, fileUrl, type CompareResult, type DatasetSummary, type Item, type Pair } from '../api'
+import { api, fileUrl, triggerDownload, type CompareResult, type DatasetSummary, type Item, type Pair } from '../api'
 import { CaptionEditor, Media, OpenDetailButton } from '../components'
 import DatasetCombo from '../DatasetCombo'
 import MaskDialog from '../MaskDialog'
@@ -105,6 +105,28 @@ export default function ComparePage() {
   )
   const onlyA = useMemo(() => (result?.only_a ?? []).filter((i) => !q || i.path.toLowerCase().includes(q)), [result, q])
   const onlyB = useMemo(() => (result?.only_b ?? []).filter((i) => !q || i.path.toLowerCase().includes(q)), [result, q])
+
+  const [zipping, setZipping] = useState(false)
+  // what the current tab lists (search applied), split per dataset
+  const listed =
+    tab === 'paired'
+      ? { a: paired.map((p) => p.a.path), b: paired.map((p) => p.b.path) }
+      : tab === 'only_a'
+        ? { a: onlyA.map((i) => i.path), b: [] }
+        : { a: [], b: onlyB.map((i) => i.path) }
+  const listedCount = tab === 'paired' ? paired.length : listed.a.length + listed.b.length
+  const downloadListedZip = async () => {
+    setZipping(true)
+    try {
+      const tag = tab === 'paired' ? 'paired' : tab === 'only_a' ? 'onlyA' : 'onlyB'
+      const r = await api.compareZip({ a, b, paths_a: listed.a, paths_b: listed.b, filename: `${a}__${b}_${tag}` })
+      triggerDownload(r.url)
+    } catch (e) {
+      toast(errorText(e), 'error')
+    } finally {
+      setZipping(false)
+    }
+  }
 
   const deleteUnpaired = async (side: 'a' | 'b' | 'both', selection?: { a?: string[]; b?: string[] }) => {
     if (!result) return
@@ -298,6 +320,13 @@ export default function ComparePage() {
               </button>
             </div>
             <input placeholder="파일명 검색" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <button
+              onClick={downloadListedZip}
+              disabled={!listedCount || zipping}
+              title="지금 목록에 보이는 항목(검색 반영)을 캡션과 함께 A·B 데이터셋 폴더로 나눠 ZIP 으로 다운로드"
+            >
+              {zipping ? 'ZIP 만드는 중…' : `⬇ ZIP (${listedCount}${tab === 'paired' ? '쌍' : '개'})`}
+            </button>
             <div className="spacer" />
             <div className="row">
               <span className="muted small">짝없는 데이터 삭제:</span>
