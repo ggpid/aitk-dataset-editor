@@ -2178,3 +2178,13 @@ main > .spinner {
 .ov-stage {
   isolation: isolate;
 }
+
+/* one tile per row (size slider at its maximum): big, but the whole image stays on screen */
+.grid.single .tile-media {
+  aspect-ratio: auto;
+  height: 80vh;
+}
+/* the pair stage sizes itself against the tile box (cqw / cqh) */
+.tile-media:has(> .pg-stage) {
+  container-type: size;
+}

@@ -3,7 +3,7 @@ import type { CompareOptions, Pair } from './api'
 import { Media, OpenDetailButton } from './components'
 import { BLENDS, type Blend } from './blend'
 import SaveOverlayDialog from './SaveOverlayDialog'
-import { useIncremental } from './ui'
+import { gridLayout, thumbRes, useIncremental } from './ui'
 
 type Mode = 'overlay' | 'swipe' | 'diff' | 'blink' | 'a' | 'b'
 
@@ -17,6 +17,7 @@ const MODES: [Mode, string][] = [
 ]
 
 const PREFS_KEY = 'aitk-editor.pairgrid'
+const SIZE_MAX = 600 // slider maximum = one pair per row
 
 interface Prefs {
   mode: Mode
@@ -156,10 +157,11 @@ export default function PairGrid({
         <div className="spacer" />
         <label className="slider">
           크기
-          <input type="range" min={120} max={480} value={prefs.size} onChange={(e) => set({ size: +e.target.value })} />
+          <input type="range" min={120} max={SIZE_MAX} step={20} value={prefs.size} onChange={(e) => set({ size: +e.target.value })} />
+          {prefs.size >= SIZE_MAX && <span className="muted small">한 줄에 1개</span>}
         </label>
       </div>
-      <div className="grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${prefs.size}px, 1fr))` }}>
+      <div {...gridLayout(prefs.size, SIZE_MAX)}>
         {visible.map((p, i) => (
           <PairTile
             key={p.key}
@@ -170,7 +172,7 @@ export default function PairGrid({
             swipe={prefs.swipe}
             topStyle={topStyle}
             blinkB={blinkB}
-            thumbSize={prefs.size > 300 ? 768 : 384}
+            thumbSize={thumbRes(prefs.size, SIZE_MAX)}
             onOpen={() => onOpen(i)}
             selected={selected.has(p.key)}
             onToggle={(shift) => onToggle(p.key, shift)}
@@ -229,8 +231,7 @@ function PairTile({
 
   const stageStyle: CSSProperties = {
     aspectRatio: String(ratio),
-    width: ratio >= 1 ? '100%' : 'auto',
-    height: ratio >= 1 ? 'auto' : '100%',
+    width: `min(100cqw, ${ratio} * 100cqh)`,
   }
   const style: CSSProperties = mode === 'swipe' ? { ...topStyle, clipPath: `inset(0 0 0 ${pos}%)` } : topStyle
   const showing = mode === 'a' ? 'A' : mode === 'b' ? 'B' : mode === 'blink' ? (blinkB ? 'B' : 'A') : null

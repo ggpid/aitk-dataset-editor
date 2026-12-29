@@ -14,10 +14,12 @@ import ColorAuditDialog from '../ColorAuditDialog'
 import DuplicateDialog from '../DuplicateDialog'
 import { CancelledError, useJobs } from '../jobs'
 import RenameDialog from '../RenameDialog'
-import { copyText, errorText, formatBytes, Modal, Spinner, useIncremental, useUi } from '../ui'
+import { copyText, errorText, formatBytes, Modal, Spinner, useIncremental, useUi, gridLayout, thumbRes } from '../ui'
 import { useZoom, ZoomBadge, ZoomPane } from '../zoom'
 
 type Filter = 'all' | 'original' | 'flip' | 'nocaption'
+
+const THUMB_MAX = 600 // slider maximum = one tile per row
 
 export default function DatasetPage() {
   const name = useParams().name!
@@ -320,7 +322,8 @@ export default function DatasetPage() {
         <input placeholder="파일명/캡션 검색" value={search} onChange={(e) => setSearch(e.target.value)} />
         <label className="slider">
           크기
-          <input type="range" min={120} max={420} value={thumb} onChange={(e) => setThumb(+e.target.value)} />
+          <input type="range" min={120} max={THUMB_MAX} step={20} value={thumb} onChange={(e) => setThumb(+e.target.value)} />
+          {thumb >= THUMB_MAX && <span className="muted small">한 줄에 1개</span>}
         </label>
         <div className="spacer" />
         {selected.size > 0 ? (
@@ -376,11 +379,11 @@ export default function DatasetPage() {
           이미지와 캡션(.txt)을 여기로 끌어다 놓거나 클릭해서 업로드하세요.
         </div>
       ) : (
-        <div className="grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${thumb}px, 1fr))` }}>
+        <div {...gridLayout(thumb, THUMB_MAX)}>
           {visible.map((it) => (
             <div key={it.path} className={`tile ${selected.has(it.path) ? 'selected' : ''}`}>
               <div className="tile-media" onClick={(e) => toggle(it.path, e)}>
-                <Media dataset={name} item={it} size={thumb > 256 ? 512 : 384} />
+                <Media dataset={name} item={it} size={thumbRes(thumb, THUMB_MAX)} />
                 <input
                   type="checkbox"
                   className="tile-check"

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 
 // ---- toasts --------------------------------------------------------------
 type ToastKind = 'info' | 'success' | 'error'
@@ -90,6 +90,15 @@ export function isTopModal(el: Element | null) {
   const top = all[all.length - 1]
   return !!el && !!top && (top === el || top.contains(el))
 }
+
+/** Thumbnail grid columns for a size slider: at the slider's maximum, one tile per row. */
+export function gridLayout(size: number, max: number): { className: string; style: CSSProperties } {
+  return size >= max
+    ? { className: 'grid single', style: { gridTemplateColumns: 'minmax(0, 1fr)' } }
+    : { className: 'grid', style: { gridTemplateColumns: `repeat(auto-fill, minmax(${size}px, 1fr))` } }
+}
+/** Thumbnail resolution to request for a tile of ``size`` px (one per row → big). */
+export const thumbRes = (size: number, max: number) => (size >= max ? 2048 : size > 300 ? 768 : size > 200 ? 512 : 384)
 
 export function Modal({
   children,

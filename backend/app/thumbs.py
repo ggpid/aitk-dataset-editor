@@ -9,7 +9,7 @@ from PIL import Image, ImageOps
 
 from .config import CACHE_DIR
 
-ALLOWED_SIZES = (128, 256, 384, 512, 768, 1024)
+ALLOWED_SIZES = (128, 256, 384, 512, 768, 1024, 2048)
 
 
 def normalise_size(size: int) -> int:

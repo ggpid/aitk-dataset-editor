@@ -8,9 +8,11 @@ import { CancelledError, useJobs } from '../jobs'
 import OverlayViewer from '../OverlayViewer'
 import ImageEditor, { isEditable } from '../ImageEditor'
 import PairGrid from '../PairGrid'
-import { errorText, Spinner, useCopyName, useIncremental, useUi } from '../ui'
+import { errorText, gridLayout, Spinner, thumbRes, useCopyName, useIncremental, useUi } from '../ui'
 
 type Tab = 'paired' | 'only_a' | 'only_b'
+const UNPAIRED_SIZE_KEY = 'aitk-editor.unpaired-size'
+const UNPAIRED_MAX = 600 // slider maximum = one tile per row
 
 const deletedText = (a: number, b: number, flips: number) =>
   `삭제 완료 — A: ${a}개, B: ${b}개${flips ? ` (+ _flip ${flips}개)` : ''}`
@@ -581,6 +583,20 @@ function UnpairedGrid({
 }) {
   const { visible, sentinel } = useIncremental(items)
   const copyName = useCopyName()
+  const [size, setSize] = useState(() => {
+    try {
+      return +(localStorage.getItem(UNPAIRED_SIZE_KEY) ?? '') || 180
+    } catch {
+      return 180
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(UNPAIRED_SIZE_KEY, String(size))
+    } catch {
+      /* ignore */
+    }
+  }, [size])
   if (!items.length) return <div className="empty">{label} 쪽에만 있는 데이터가 없습니다.</div>
   const toggle = (path: string) => {
     const n = new Set(selected)
@@ -595,6 +611,11 @@ function UnpairedGrid({
         <span>
           <b>{dataset}</b> 에만 있는 항목 {items.length}개
         </span>
+        <label className="slider">
+          크기
+          <input type="range" min={120} max={UNPAIRED_MAX} step={20} value={size} onChange={(e) => setSize(+e.target.value)} />
+          {size >= UNPAIRED_MAX && <span className="muted small">한 줄에 1개</span>}
+        </label>
         <div className="spacer" />
         <button onClick={() => setSelected(new Set(items.map((i) => i.path)))}>모두 선택</button>
         <button onClick={() => setSelected(new Set())} disabled={!selected.size}>
@@ -604,7 +625,7 @@ function UnpairedGrid({
           선택 {selected.size}개 삭제
         </button>
       </div>
-      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))' }}>
+      <div {...gridLayout(size, UNPAIRED_MAX)}>
         {visible.map((it) => (
           <div
             key={it.path}
@@ -612,7 +633,7 @@ function UnpairedGrid({
             onClick={() => toggle(it.path)}
           >
             <div className="tile-media">
-              <Media dataset={dataset} item={it} />
+              <Media dataset={dataset} item={it} size={thumbRes(size, UNPAIRED_MAX)} />
               <input type="checkbox" className="tile-check" checked={selected.has(it.path)} readOnly />
             </div>
             <div className="tile-body">
