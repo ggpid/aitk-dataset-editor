@@ -364,6 +364,11 @@ type Prefs = {
   shapeWidth: number
   shapeFill: boolean // rectangle / ellipse filled instead of outlined
   shapeNewLayer: boolean // each shape on a new layer
+  eraseReplace: boolean // eraser swaps one colour for another instead of erasing
+  eraseFrom: string // colour to replace (#rrggbb)
+  eraseTo: string // replacement colour (#rrggbb)
+  eraseToClear: boolean // replace with transparency
+  eraseTol: number // 0..255 per channel
 }
 const DEFAULT_PREFS: Prefs = {
   color: '#ffffff',
@@ -383,6 +388,11 @@ const DEFAULT_PREFS: Prefs = {
   shape: 'rect',
   shapeWidth: 3,
   shapeFill: false,
+  eraseReplace: false,
+  eraseFrom: '#ffffff',
+  eraseTo: '#000000',
+  eraseToClear: false,
+  eraseTol: 16,
   shapeNewLayer: false,
 }
 
@@ -418,6 +428,26 @@ const PRESET_COLORS = ['#ffffff', '#000000', '#808080', '#b9b543', '#666666', '#
 const hexToRgb = (hex: string) => {
   const n = parseInt(hex.slice(1), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const
+}
+/** Pixels of ``src`` within ``tol`` of colour ``from`` (per channel, non-transparent), painted
+ * opaque in colour ``to``; everything else transparent. */
+function colorMatchCanvas(src: HTMLCanvasElement, from: string, tol: number, to: string) {
+  const [fr, fg, fb] = hexToRgb(from)
+  const [tr, tg, tb] = hexToRgb(to)
+  const img = ctx2d(src).getImageData(0, 0, src.width, src.height)
+  const d = img.data
+  for (let i = 0; i < d.length; i += 4) {
+    const hit = d[i + 3] > 0 && Math.abs(d[i] - fr) <= tol && Math.abs(d[i + 1] - fg) <= tol && Math.abs(d[i + 2] - fb) <= tol
+    if (hit) {
+      d[i] = tr
+      d[i + 1] = tg
+      d[i + 2] = tb
+      d[i + 3] = 255
+    } else d[i + 3] = 0
+  }
+  const out = makeCanvas(src.width, src.height)
+  ctx2d(out).putImageData(img, 0, 0)
+  return out
 }
 const rgbToHex = (r: number, g: number, b: number) => '#' + ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)
 
@@ -501,6 +531,29 @@ function drawShape(ctx: CanvasRenderingContext2D, kind: ShapeKind, a: Pt, b0: Pt
     ctx.putImageData(img, bx0, by0)
   }
   return Math.hypot(b[0] - a[0], b[1] - a[1])
+}
+
+/** #rrggbb text field that only reports valid values. */
+function HexInput({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  return (
+    <input
+      className="hex-input"
+      value={text}
+      disabled={disabled}
+      spellCheck={false}
+      onChange={(e) => {
+        const v = e.target.value.trim()
+        setText(v)
+        const hex = v.startsWith('#') ? v : `#${v}`
+        if (/^#[0-9a-fA-F]{6}$/.test(hex)) onChange(hex.toLowerCase())
+      }}
+      onBlur={() => setText(value)}
+      onKeyDown={(e) => e.stopPropagation()}
+      style={{ width: 80 }}
+    />
+  )
 }
 
 function makeCanvas(w: number, h: number) {
@@ -1425,6 +1478,7 @@ export default function ImageEditor({
     last: [number, number]
     raf: number
     shapeFrom?: Pt // shape tool: drag start
+    replace?: { match: HTMLCanvasElement; scratch: HTMLCanvasElement; alpha: number } // eraser colour replace
   } | null>(null)
   const lastPoint = useRef<[number, number] | null>(null)
   const cropDrag = useRef<{ id: number; start: [number, number] } | null>(null)
@@ -1459,7 +1513,21 @@ export default function ImageEditor({
       k.drawImage(m, 0, 0)
       layer = s.masked
     }
-    ctx.drawImage(layer, 0, 0)
+    if (s.replace) {
+      // colour replace: only the brushed pixels that matched the colour; they fade out and
+      // the replacement colour fades in (so a transparent replacement just erases them)
+      const k = ctx2d(s.replace.scratch)
+      k.globalCompositeOperation = 'copy'
+      k.drawImage(s.replace.match, 0, 0)
+      k.globalCompositeOperation = 'destination-in'
+      k.drawImage(layer, 0, 0)
+      ctx.drawImage(s.replace.scratch, 0, 0) // destination-out at the brush opacity
+      if (s.replace.alpha > 0) {
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.globalAlpha = (p.opacity / 100) * s.replace.alpha
+        ctx.drawImage(s.replace.scratch, 0, 0)
+      }
+    } else ctx.drawImage(layer, 0, 0)
     ctx.restore()
   }
   const schedule = () => {
@@ -1547,6 +1615,14 @@ export default function ImageEditor({
       }
       return
     }
+    if (tool === 'eraser' && p.eraseReplace && e.altKey) {
+      // Alt+click: pick the colour to replace from the image
+      if (x < 0 || y < 0 || x >= c.width || y >= c.height) return
+      const d = ctx2d(c).getImageData(Math.floor(x), Math.floor(y), 1, 1).data
+      if (d[3] === 0) toast('투명한 픽셀입니다.', 'info')
+      else setPrefs({ eraseFrom: rgbToHex(d[0], d[1], d[2]) })
+      return
+    }
     // brush / eraser: draw the stroke on a layer, composite base + layer at the chosen opacity
     const base = makeCanvas(c.width, c.height)
     ctx2d(base).drawImage(c, 0, 0)
@@ -1557,6 +1633,13 @@ export default function ImageEditor({
     if (e.shiftKey && lastPoint.current) strokeLine(lctx, start, [x, y], p.size, p.hard)
     else stamp(lctx, x, y, p.size, p.hard)
     stroke.current = { id: e.pointerId, base, layer, masked: editMask() ? makeCanvas(c.width, c.height) : null, last: [x, y], raf: 0 }
+    if (tool === 'eraser' && p.eraseReplace) {
+      stroke.current.replace = {
+        match: colorMatchCanvas(base, p.eraseFrom, p.eraseTol, p.eraseTo),
+        scratch: makeCanvas(c.width, c.height),
+        alpha: p.eraseToClear ? 0 : 1,
+      }
+    }
     schedule()
   }
 
@@ -2551,7 +2634,7 @@ export default function ImageEditor({
                 <span className="muted">투명도는 화면 표시용이며 저장되는 이미지에는 영향이 없습니다.</span>
               </div>
             )}
-            {(brushTool || tool === 'shape' || tool === 'fill' || tool === 'picker' || tool === 'lasso' || tool === 'rect') && (
+            {(tool === 'brush' || tool === 'shape' || tool === 'fill' || tool === 'picker' || tool === 'lasso' || tool === 'rect') && (
               <div className="pe-group">
                 <div className="pe-label">색</div>
                 <div className="row small">
@@ -2645,6 +2728,45 @@ export default function ImageEditor({
                   픽셀 단위 (가장자리 부드럽게 하지 않음 · 마스크용)
                 </label>
                 <span className="muted">[ / ] 크기 조절 · Shift+클릭 직선</span>
+                {tool === 'eraser' && (
+                  <>
+                    <label className="check">
+                      <input type="checkbox" checked={prefs.eraseReplace} onChange={(e) => setPrefs({ eraseReplace: e.target.checked })} />
+                      색 치환 (지우는 대신 특정 색을 다른 색으로 바꿈)
+                    </label>
+                    {prefs.eraseReplace && (
+                      <>
+                        <label className="row">
+                          바꿀 색
+                          <input type="color" value={prefs.eraseFrom} onChange={(e) => setPrefs({ eraseFrom: e.target.value })} />
+                          <HexInput value={prefs.eraseFrom} onChange={(v) => setPrefs({ eraseFrom: v })} />
+                        </label>
+                        <label className="row">
+                          새 색
+                          <input
+                            type="color"
+                            value={prefs.eraseTo}
+                            disabled={prefs.eraseToClear}
+                            onChange={(e) => setPrefs({ eraseTo: e.target.value })}
+                          />
+                          <HexInput value={prefs.eraseTo} disabled={prefs.eraseToClear} onChange={(v) => setPrefs({ eraseTo: v })} />
+                          <label className="check">
+                            <input type="checkbox" checked={prefs.eraseToClear} onChange={(e) => setPrefs({ eraseToClear: e.target.checked })} />
+                            투명
+                          </label>
+                        </label>
+                        <label className="row">
+                          허용 오차
+                          <input type="range" min={0} max={255} value={prefs.eraseTol} onChange={(e) => setPrefs({ eraseTol: +e.target.value })} />
+                          {prefs.eraseTol}
+                        </label>
+                        <span className="muted">
+                          문지른 곳 중 바꿀 색(±허용 오차)인 픽셀만 새 색으로 바뀝니다 · Alt+클릭으로 이미지에서 바꿀 색 고르기
+                        </span>
+                      </>
+                    )}
+                  </>
+                )}
               </div>
             )}
             {tool === 'fill' && (
