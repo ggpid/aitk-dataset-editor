@@ -3,7 +3,7 @@ import type { CompareOptions, Pair } from './api'
 import { Media, OpenDetailButton } from './components'
 import { BLENDS, type Blend } from './blend'
 import SaveOverlayDialog from './SaveOverlayDialog'
-import { gridLayout, thumbRes, useIncremental } from './ui'
+import { gridLayout, thumbRes, useCopyName, useIncremental } from './ui'
 
 type Mode = 'overlay' | 'swipe' | 'diff' | 'blink' | 'a' | 'b'
 
@@ -228,6 +228,7 @@ function PairTile({
   const [hoverSwipe, setHoverSwipe] = useState<number | null>(null)
   const stage = useRef<HTMLDivElement>(null)
   const pos = hoverSwipe ?? swipe
+  const copyName = useCopyName()
 
   const stageStyle: CSSProperties = {
     aspectRatio: String(ratio),
@@ -283,7 +284,7 @@ function PairTile({
         <OpenDetailButton onOpen={onOpen} title="겹쳐보기 (크게 보기)" />
       </div>
       <div className="tile-body">
-        <div className="tile-name" title={pair.key} onClick={(e) => onToggle(e.shiftKey)} style={{ cursor: 'pointer' }}>
+        <div className="tile-name copyable" title={`${pair.key}\n클릭하면 이름 복사`} onClick={() => copyName(pair.key)}>
           {pair.key}
         </div>
       </div>
