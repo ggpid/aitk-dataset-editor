@@ -2188,3 +2188,9 @@ main > .spinner {
 .tile-media:has(> .pg-stage) {
   container-type: size;
 }
+
+/* tile: download the original (bottom-left, mirrors the 🔍 button) */
+.open-detail.tile-download {
+  right: auto;
+  left: 6px;
+}

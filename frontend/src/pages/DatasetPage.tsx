@@ -396,6 +396,18 @@ export default function DatasetPage() {
                 />
                 {it.is_flip && <span className="tag">flip</span>}
                 <OpenDetailButton onOpen={() => setViewing(shown.indexOf(it))} />
+                <button
+                  type="button"
+                  className="open-detail tile-download"
+                  title={`원본 다운로드 (${it.name})`}
+                  aria-label="원본 다운로드"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    triggerDownload(downloadUrl(name, it))
+                  }}
+                >
+                  ⬇
+                </button>
               </div>
               <div className="tile-body">
                 <div className="tile-name-row">
